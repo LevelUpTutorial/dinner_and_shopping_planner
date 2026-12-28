@@ -1,29 +1,109 @@
 # KochPlaner – Smarte Essensplanung & Einkaufsliste (PWA)
 
-Mobile-first Web-App (PWA-fähig) auf Deutsch für smarte Essensplanung, Angebots-Optimierung (Aldi Süd, Lidl, Kaufland, Netto), Resteverwertung, Schnäppchen-Radar, Google Gemini Prospekt- & Rezept-KI sowie WhatsApp-Einkaufslisten – **komplett lokal im Browser** ohne eigenes Backend oder externe Datenbank.
+Mobile-first Web-App (PWA-fähig) auf Deutsch für flexible Essensplanung, Angebots-Optimierung (**Aldi Süd**, **Lidl**, **Kaufland**, **Netto**), Resteverwertung, Schnäppchen-Radar, Google Gemini Prospekt- & Rezept-KI sowie WhatsApp-Einkaufslisten – **100 % lokal im Browser** ohne eigenes Backend und ohne externe Datenbank.
 
-## Features
-- **Mobile-first & PWA:** Optimiert für Einhandbedienung im Android-Hochformat (z. B. Samsung Galaxy S26 FE, 390–412 px Breite), feste 5-Tab Bottom-Navigation mit rotem Radar-Badge, Light- & Dark-Mode, `manifest.json` + Offline Service Worker.
-- **Lokale Google Gemini API Integration (`src/services/aiService.ts`):**
-  - Persönlicher Gemini API-Key ausschließlich lokal im `localStorage`, Modellwahl (Standard: `gemini-2.5-flash`) und **„Verbindung testen“** in den Einstellungen.
-  - Ohne API-Key arbeitet die App nahtlos im Demo-/Offline-Modus weiter.
-- **Multimodaler PDF-Prospekt-Import (`@google/genai` + `pdf-lib`):**
-  - Extrahiert per Structured Output gezielt Lebensmittel- & Haushaltsangebote (ignoriert Non-Food) und speichert niemals Roh-PDFs im `localStorage`.
-  - Automatische clientseitige Seitenaufteilung via `pdf-lib` für große PDFs (> 15 MB), Fortschrittsanzeige und kompakte Import-Vorschau mit Löschfunktion pro Eintrag.
-- **Schnäppchen-Radar & Benachrichtigungen:**
-  - Sofortiger unscharfer Angebots-Abgleich nach jedem PDF-Import, prominentes Treffer-Banner mit 1-Tap „Auf Einkaufsliste“, rotes Radar-Tab-Badge und optionale lokale Browser-Benachrichtigungen (Web Notifications API).
-- **4-Schritte-Planer + Gemini Rezept-Vorschläge:**
-  - Deterministische Planungslogik (`src/services/scoring.ts`): 7-Tage-Sperre, linear abklingender Malus, Packungsgrößen- & Reste-Tracking, Supermarkt-Preisvergleich (**Nur Aldi Süd**, **Nur Lidl**, **Kombiniert**).
-  - KI-generierte **„Ähnliche Varianten“** und **„Neu zum Entdecken“** passend zu Angeboten, offenen Resten und Daumen-Lernprofil inkl. 1-Tap **„Zu Stammgerichten speichern“**.
-- **Einkaufsliste & WhatsApp-Export (`src/services/whatsappFormatter.ts`):** Gruppiert nach Markt & anpassbarem Laufweg, Quick-Add, Screen Wake Lock API, Teilen über WhatsApp & Copy-to-Clipboard.
-- **Lokales JSON-Backup:** „Daten sichern (JSON-Export)“ & „Backup wiederherstellen (JSON-Import)“ in den Einstellungen.
+## Überblick & Zielgerät
 
-## Entwicklung & Build
+- **Mobile-first Design:** Optimiert für Einhandbedienung im Android-Hochformat (~390–412 px CSS-Breite, z. B. Samsung Galaxy S26 FE), feste 5-Tab Bottom-Navigation (*Planer*, *Einkauf*, *Rezepte*, *Radar*, *Reste*), mindestens 44×44 px Touch-Ziele, Light- & Dark-Mode.
+- **PWA-fähig:** `public/manifest.json` („Zum Startbildschirm hinzufügen“), `public/icon.svg` und Offline-Service-Worker (`public/sw.js`).
+- **Datenschutz & Lokalität:** Alle Stammgerichte, Bewertungen, Koch-Historie, extrahierten Angebote, Reste, Radar-Artikel, Einkaufslisten und der optionale Gemini API-Key werden ausschließlich lokal im `localStorage` gespeichert. Rohe Prospekt-PDFs werden niemals im `localStorage` abgelegt.
+
+---
+
+## Funktionsumfang
+
+### 1. Flexibler 4-Schritte-Planer (Tab *Planer*)
+1. **Prospekt-Status & PDF-Import:** Status-Karten für **Aldi Süd**, **Lidl** (primär) sowie **Kaufland**, **Netto** (sekundär/Radar). Multimodaler PDF-Prospekt-Import über `@google/genai` mit Structured Output (extrahiert nur Lebensmittel & Haushaltsartikel, ignoriert Non-Food), clientseitige Seitenaufteilung via `pdf-lib` für PDFs > 15 MB, Fortschrittsanzeige sowie kompakte Import-Vorschau mit Schnell-Löschen pro Eintrag.
+2. **Planung konfigurieren:** 1–7 Tage (Standard: 4), Personen in 0,5er-Schritten (z. B. 2,5 oder 3), Vegetarisch-Schalter (standardmäßig aktiv) und optionale Tag-Filter (z. B. `Max. 20 Min`, `One-Pot`, `Ofen`).
+3. **Vorschläge prüfen, tauschen & bewerten:** Tageskarten mit Kosten, Angebots-Ersparnis, Angebots- & Reste-Badges, transparenter Score-Aufschlüsselung, **Bestätigen**, **Neu** (Einzeltag-Tausch), **Daumen hoch / runter** (lokales Lernprofil) sowie Gemini KI-Ideen (**„Ähnliche Variante“** & **„Neu zum Entdecken“**) inkl. 1-Tap **„Zu Stammgerichten speichern“**.
+4. **Supermarkt-Preisvergleich:** Vergleich zwischen **Nur Aldi Süd**, **Nur Lidl** und **Kombiniert (Aldi Süd + Lidl)** inkl. deutlicher Ersparnis-Differenz, automatischem Reste-Abzug, Vormerken neuer Packungsreste und optionaler Übernahme aktueller Radar-Schnäppchen.
+
+### 2. Deterministische Planungs- & Reste-Logik
+- **7-Tage-Sperre + abklingender Malus:** Gerichte mit `lastCookedDate` 0–7 Tage alt sind hart gesperrt; von Tag 8 (`-60 Pkt`) über Tag 14 (`-30 Pkt`) bis Tag 21 (`0 Pkt`) klingt der Rotations-Malus linear ab.
+- **Scoring:** `Basiswert + Angebots-Bonus + Reste-Bonus + Präferenz-Score + Packungs-Synergie - Rotations-Malus`.
+- **Packungsgrößen & Reste (Tab *Reste*):** Angebrochene Packungen werden zuerst innerhalb derselben Planung verwertet; verbleibende Reste werden automatisch im Tab *Reste* vorgemerkt und bei der nächsten Planung priorisiert und abgezogen.
+
+### 3. Einkaufsliste & WhatsApp-Export (Tab *Einkauf*)
+- Gruppiert nach Supermarkt und sortiert nach anpassbarem **Laufweg** (`Obst & Gemüse`, `Backwaren`, `Kühlregal & Milchprodukte`, `Veggie-Alternativen / Fleisch`, `Trockensortiment & Konserven`, `Tiefkühl`, `Getränke & Sonstiges`).
+- Große Checkboxen (erledigte Artikel wandern eingeklappt nach unten), Quick-Add für manuelle Artikel, **„Bildschirm wach halten“** (Screen Wake Lock API).
+- **WhatsApp-Export:** Prominente Buttons **„Über WhatsApp teilen“** (`navigator.share` / `wa.me`-Fallback) und **„Für WhatsApp kopieren“** (inkl. Live-Vorschau und Option „Auch abgehakte einschließen“).
+
+### 4. Rezepte, Schnäppchen-Radar & Lokales Backup
+- **Rezepte (Tab *Rezepte*):** Suche, Tag-Filter, vollständiges CRUD, Rotations-Status (*Bereit*, *Malus aktiv*, *Gesperrt noch X Tage*) und Daumen-Bewertungen.
+- **Schnäppchen-Radar (Tab *Radar*):** Vorratsartikel mit Zielzeitraum, optionalem Zielpreis und bevorzugten Märkten. Unmittelbarer unscharfer Abgleich nach jedem PDF-Import, prominentes rotes Treffer-Banner mit 1-Tap **„Auf Einkaufsliste“**, rotes Tab-Badge und optionale lokale Browser-Benachrichtigungen (Web Notifications API).
+- **Einstellungen & Backup:** Persönlicher Gemini API-Key + Modellwahl (Standard: `gemini-2.5-flash`) + **„Verbindung testen“**, Laufweg-Reihenfolge, Darstellung (System/Hell/Dunkel), Entdeckungs-Anteil, **„Daten sichern (JSON-Export)“**, **„Backup wiederherstellen (JSON-Import)“** und **„Demo-Daten zurücksetzen“**.
+
+---
+
+## Tech-Stack
+
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4 (`@tailwindcss/vite`), `lucide-react`
+- **KI & PDF (lazy-loaded):** `@google/genai`, `pdf-lib`
+- **Qualitätssicherung:** Vitest (Unit-Tests), Oxlint, TypeScript (`tsc -b`)
+
+---
+
+## Projektstruktur
+
+```text
+public/
+  icon.svg                        # Skalierbares PWA-App-Icon
+  manifest.json                   # Web App Manifest (Android Home Screen)
+  sw.js                           # Offline-Service-Worker
+src/
+  App.tsx                         # Zentraler Zustand, Theme, Tabs & Handler
+  main.tsx                        # Einstiegspunkt + Production Service Worker
+  index.css                       # Tailwind v4 Design-Tokens & Mobile-Utilities
+  constants/markets.ts            # Märkte, Laufweg-Kategorien & Rezept-Tags
+  data/demoData.ts                # 18 Stammgerichte, Varianten, Entdeckungen, Demo-Angebote, Reste & Radar
+  hooks/useWakeLock.ts            # Screen Wake Lock API Hook
+  types/index.ts                  # Zentrale TypeScript-Domänentypen
+  utils/
+    dateAndFormat.ts              # Datums-, Euro-, Mengen- & Key-Formatierung
+    offerNormalizer.ts            # Normalisierung & Deduplizierung extrahierter Prospekt-Angebote
+  services/
+    aiService.ts                  # Google Gemini API (PDF-Parsing, Rezept-KI, Verbindungstest) + Offline-Fallback
+    notifications.ts              # Web Notifications API für Radar-Treffer
+    scoring.ts                    # Rotation, Scoring, Planer, Preisvergleich & unscharfes Radar-Matching
+    storage.ts                    # localStorage-Persistenz, Schema-Migration & JSON-Backup
+    whatsappFormatter.ts          # WhatsApp-Export, Share-API, Clipboard & Markt/Laufweg-Gruppierung
+    __tests__/                    # Vitest Unit-Tests (scoring, offerNormalizer, whatsappFormatter)
+  components/
+    Header.tsx                    # Kompakter Sticky-Header mit Theme- & Settings-Buttons
+    BottomNav.tsx                 # Feste 5-Tab Bottom-Navigation mit Live-Badges
+    PortalModal.tsx               # React-Portal-Modal oberhalb der Bottom-Navigation
+    SettingsModal.tsx             # Gemini-Config, Benachrichtigungen, Laufweg, Backup & Demo-Reset
+    ToastBanner.tsx               # Status-Benachrichtigungen unterhalb des Headers
+    planner/                      # PlannerTab, PlannerStepper, Step1Flyers..Step4Comparison
+    shopping/ShoppingTab.tsx      # Einkaufsliste, WhatsApp-Export, Quick-Add & Wake Lock
+    recipes/RecipesTab.tsx        # Rezeptverwaltung (CRUD, Filter, Rotation)
+    radar/RadarTab.tsx            # Schnäppchen-Radar & Angebots-Treffer
+    leftovers/LeftoversTab.tsx    # Offene Reste & schnelle Mengen-Anpassung
+```
+
+---
+
+## Entwicklung, Tests & Deployment
 
 ```bash
-npm install
-npm run dev      # Lokaler Dev-Server
-npm test         # Vitest Unit-Tests
-npm run lint     # Oxlint Prüfung
-npm run build    # Statischer Production-Build in dist/ (GitHub Pages kompatibel)
+npm install      # Abhängigkeiten installieren
+npm run dev      # Lokaler Entwicklungsserver (http://localhost:5173)
+npm test         # Vitest Unit-Tests ausführen
+npm run lint     # Oxlint Prüfung ausführen
+npm run build    # TypeScript-Prüfung + statischer Production-Build in dist/
+npm run preview  # Gebauten Production-Stand lokal prüfen
 ```
+
+### Google Gemini API einrichten (optional)
+1. Kostenlosen bzw. persönlichen API-Key in [Google AI Studio](https://aistudio.google.com/apikey) erstellen.
+2. In der App oben rechts auf **Einstellungen** tippen, den Key im Bereich **Google Gemini API** eintragen und **„Verbindung testen“** drücken.
+3. Ohne API-Key bleibt die App vollständig nutzbar im lokalen **Demo-/Offline-Modus**.
+
+### GitHub Pages Deployment
+`vite.config.ts` nutzt `base: './'`, sodass der gesamte Inhalt von `dist/` nach `npm run build` ohne Pfadanpassung direkt über GitHub Pages oder jeden statischen Webhost ausgeliefert werden kann.
+
+---
+
+## Dokumentation aktuell halten
+
+Für KI-Agenten und Mitwirkende gelten die Projekt-Konventionen in [`AGENTS.md`](./AGENTS.md). Bei jeder funktionalen oder strukturellen Änderung werden `README.md` und `AGENTS.md` gemeinsam aktualisiert.
