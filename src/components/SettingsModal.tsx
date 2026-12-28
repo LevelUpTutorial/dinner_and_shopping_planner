@@ -3,7 +3,9 @@ import {
   ArrowDown,
   ArrowUp,
   Bell,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
   Eye,
@@ -12,6 +14,7 @@ import {
   Loader2,
   Monitor,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -19,12 +22,14 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { PortalModal } from './PortalModal'
+import type { ToastAction } from './ToastBanner'
 import { AISLE_CATEGORIES, DEFAULT_AISLE_ORDER } from '../constants/markets'
 import {
   aiService,
-  GEMINI_MODEL_OPTIONS,
+  fetchAvailableModels,
+  stripModelsPrefix,
   type ConnectionTestResult,
 } from '../services/aiService'
 import {
@@ -38,22 +43,50 @@ import type {
   AppSettings,
   AppState,
   GeminiModelId,
+  GeminiModelOption,
   ThemeMode,
 } from '../types'
 
 interface SettingsModalProps {
   open: boolean
   state: AppState
+  autoReloadModelsToken?: number
   onClose: () => void
   onUpdateSettings: (settings: AppSettings) => void
   onResetDemoData: () => void
   onImportJson: (jsonText: string) => void
-  onToast: (text: string, tone?: 'success' | 'info' | 'warning') => void
+  onToast: (text: string, tone?: 'success' | 'info' | 'warning', action?: ToastAction) => void
+}
+
+function formatModelsUpdatedAt(iso: string | null): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  try {
+    return date.toLocaleString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ')
+  }
+}
+
+function getModelBadgeLabel(id: string): string | null {
+  const lower = id.toLowerCase()
+  if (lower.includes('flash') && lower.includes('latest')) return 'Empfohlen'
+  if (/(?:^|[-_.])latest(?:$|[-_.])/.test(lower)) return 'Latest'
+  if (/(?:^|[-_.])flash(?:$|[-_.])/.test(lower)) return 'Schnell'
+  return null
 }
 
 export function SettingsModal({
   open,
   state,
+  autoReloadModelsToken = 0,
   onClose,
   onUpdateSettings,
   onResetDemoData,
@@ -62,6 +95,12 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [confirmReset, setConfirmReset] = useState(false)
   const [showApiKey, setShowApiKey] = useState(false)
+  const [loadingModels, setLoadingModels] = useState(false)
+  const [modelsFeedback, setModelsFeedback] = useState<{
+    tone: 'success' | 'warning' | 'error'
+    text: string
+  } | null>(null)
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
   const [testingConnection, setTestingConnection] = useState(false)
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null)
   const [includeApiKeyInBackup, setIncludeApiKeyInBackup] = useState(false)
@@ -69,15 +108,139 @@ export function SettingsModal({
     getNotificationPermissionStatus(),
   )
 
+  const geminiSectionRef = useRef<HTMLElement | null>(null)
+  const lastHandledReloadTokenRef = useRef(0)
+  const settingsRef = useRef(state.settings)
+
+  useEffect(() => {
+    settingsRef.current = state.settings
+  }, [state.settings])
+
+  const loadModelsFromApi = useCallback(
+    async (
+      apiKeyOverride?: string,
+    ): Promise<{
+      ok: boolean
+      models: GeminiModelOption[]
+      resolvedModel: GeminiModelId
+      errorMessage?: string
+    }> => {
+      const currentSettings = settingsRef.current
+      const key = (apiKeyOverride ?? currentSettings.geminiApiKey).trim()
+      if (!key) {
+        const msg = 'Bitte zuerst einen Gemini API-Key eingeben.'
+        setModelsFeedback({ tone: 'error', text: msg })
+        return {
+          ok: false,
+          models: currentSettings.availableGeminiModels,
+          resolvedModel: currentSettings.geminiModel,
+          errorMessage: msg,
+        }
+      }
+
+      setLoadingModels(true)
+      setModelsFeedback(null)
+
+      try {
+        const models = await fetchAvailableModels(key)
+        const nowIso = new Date().toISOString()
+
+        if (models.length === 0) {
+          onUpdateSettings({
+            ...currentSettings,
+            availableGeminiModels: [],
+            geminiModelsUpdatedAt: nowIso,
+          })
+          const msg =
+            'Keine kompatiblen generateContent-Modelle für diesen API-Key gefunden.'
+          setModelsFeedback({ tone: 'warning', text: msg })
+          return {
+            ok: false,
+            models: [],
+            resolvedModel: currentSettings.geminiModel,
+            errorMessage: msg,
+          }
+        }
+
+        const currentCleanId = stripModelsPrefix(currentSettings.geminiModel)
+        const stillExists = models.some((m) => m.id === currentCleanId)
+        const resolvedModel = stillExists ? currentCleanId : models[0].id
+
+        onUpdateSettings({
+          ...currentSettings,
+          geminiModel: resolvedModel,
+          availableGeminiModels: models,
+          geminiModelsUpdatedAt: nowIso,
+        })
+
+        if (!stillExists && currentCleanId) {
+          setModelsFeedback({
+            tone: 'warning',
+            text: `${models.length} Modelle geladen. Bisheriges Modell „${currentCleanId}“ ist nicht mehr verfügbar – automatisch auf „${resolvedModel}“ gewechselt.`,
+          })
+        } else {
+          setModelsFeedback({
+            tone: 'success',
+            text: `${models.length} verfügbare ${models.length === 1 ? 'Modell' : 'Modelle'} geladen und lokal gespeichert.`,
+          })
+        }
+
+        return { ok: true, models, resolvedModel }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Verfügbare Modelle konnten nicht geladen werden.'
+        setModelsFeedback({ tone: 'error', text: msg })
+        return {
+          ok: false,
+          models: currentSettings.availableGeminiModels,
+          resolvedModel: currentSettings.geminiModel,
+          errorMessage: msg,
+        }
+      } finally {
+        setLoadingModels(false)
+      }
+    },
+    [onUpdateSettings],
+  )
+
+  // Wenn Einstellungen über einen 404-Hinweis geöffnet wurden -> direkt Modellliste neu laden
+  useEffect(() => {
+    if (!open) return
+    if (
+      autoReloadModelsToken > 0 &&
+      autoReloadModelsToken !== lastHandledReloadTokenRef.current
+    ) {
+      lastHandledReloadTokenRef.current = autoReloadModelsToken
+      geminiSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      if (settingsRef.current.geminiApiKey.trim()) {
+        const timerId = window.setTimeout(() => {
+          void loadModelsFromApi()
+        }, 0)
+        return () => window.clearTimeout(timerId)
+      }
+    }
+  }, [open, autoReloadModelsToken, loadModelsFromApi])
+
   if (!open) return null
 
+  const handleCloseModal = () => {
+    setModelDropdownOpen(false)
+    onClose()
+  }
+
   const { settings } = state
+  const availableModels = settings.availableGeminiModels
+  const cleanSelectedModelId = stripModelsPrefix(settings.geminiModel)
+  const selectedModelOption = availableModels.find((m) => m.id === cleanSelectedModelId)
+  const isSelectedModelInList = Boolean(selectedModelOption)
+  const modelsUpdatedLabel = formatModelsUpdatedAt(settings.geminiModelsUpdatedAt)
+
   const isGeminiConfigured = aiService.isGeminiConfigured({
     apiKey: settings.geminiApiKey,
-    model: settings.geminiModel,
+    model: cleanSelectedModelId,
   })
-  const selectedModelMeta =
-    GEMINI_MODEL_OPTIONS.find((m) => m.id === settings.geminiModel) ?? GEMINI_MODEL_OPTIONS[0]
 
   const moveAisle = (index: number, direction: -1 | 1) => {
     const target = index + direction
@@ -88,15 +251,56 @@ export function SettingsModal({
     onUpdateSettings({ ...settings, aisleOrder: next })
   }
 
+  const handleLoadModelsClick = async () => {
+    setTestResult(null)
+    await loadModelsFromApi()
+  }
+
   const handleTestConnection = async () => {
     setTestingConnection(true)
     setTestResult(null)
+
+    const loaded = await loadModelsFromApi(settings.geminiApiKey)
+    if (!loaded.ok) {
+      setTestResult({
+        ok: false,
+        latencyMs: 0,
+        model: loaded.resolvedModel,
+        message: loaded.errorMessage ?? 'Modelle konnten nicht geladen werden.',
+      })
+      setTestingConnection(false)
+      return
+    }
+
     const result = await aiService.testConnection({
       apiKey: settings.geminiApiKey,
-      model: settings.geminiModel,
+      model: loaded.resolvedModel,
     })
     setTestResult(result)
     setTestingConnection(false)
+  }
+
+  const handleModelTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (availableModels.length === 0) return
+    if (e.key === 'Escape') {
+      setModelDropdownOpen(false)
+      return
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (!modelDropdownOpen) {
+        setModelDropdownOpen(true)
+        return
+      }
+      const currentIdx = availableModels.findIndex((m) => m.id === cleanSelectedModelId)
+      const delta = e.key === 'ArrowDown' ? 1 : -1
+      const nextIdx =
+        currentIdx < 0
+          ? 0
+          : (currentIdx + delta + availableModels.length) % availableModels.length
+      setTestResult(null)
+      onUpdateSettings({ ...settings, geminiModel: availableModels[nextIdx].id })
+    }
   }
 
   const handleToggleNotifications = async () => {
@@ -129,8 +333,11 @@ export function SettingsModal({
     const a = document.createElement('a')
     a.href = url
     a.download = `kochplaner-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.style.display = 'none'
+    document.body.appendChild(a)
     a.click()
-    URL.revokeObjectURL(url)
+    document.body.removeChild(a)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     onToast('Backup-Datei (.json) wurde heruntergeladen.', 'success')
   }
 
@@ -154,7 +361,7 @@ export function SettingsModal({
   ]
 
   return (
-    <PortalModal open={open} onClose={onClose}>
+    <PortalModal open={open} onClose={handleCloseModal}>
       <div className="animate-slide-up flex max-h-[90vh] w-full max-w-md flex-col rounded-t-3xl bg-white pb-safe shadow-2xl sm:rounded-3xl dark:bg-[#1a1f1c]">
         <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3.5 dark:border-stone-800">
           <div>
@@ -168,7 +375,7 @@ export function SettingsModal({
           <button
             id="btn-close-settings"
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             aria-label="Einstellungen schließen"
             className="flex h-11 w-11 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800"
           >
@@ -178,7 +385,10 @@ export function SettingsModal({
 
         <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {/* ==================== 1. GOOGLE GEMINI KONFIGURATION ==================== */}
-          <section className="space-y-3 rounded-2xl border border-stone-200/90 bg-stone-50/80 p-3.5 dark:border-stone-800 dark:bg-stone-900/50">
+          <section
+            ref={geminiSectionRef}
+            className="space-y-3 rounded-2xl border border-stone-200/90 bg-stone-50/80 p-3.5 dark:border-stone-800 dark:bg-stone-900/50"
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
@@ -217,8 +427,8 @@ export function SettingsModal({
                 </a>
               </div>
 
-              <div className="flex gap-1.5">
-                <div className="relative flex-1">
+              <div className="flex flex-wrap gap-1.5">
+                <div className="relative min-w-[200px] flex-1">
                   <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-stone-400" />
                   <input
                     id="input-gemini-api-key"
@@ -229,6 +439,7 @@ export function SettingsModal({
                     value={settings.geminiApiKey}
                     onChange={(e) => {
                       setTestResult(null)
+                      setModelsFeedback(null)
                       onUpdateSettings({ ...settings, geminiApiKey: e.target.value })
                     }}
                     className="min-h-[44px] w-full rounded-xl border border-stone-300 bg-white pr-10 pl-9 text-xs font-mono text-stone-900 placeholder:font-sans placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
@@ -248,6 +459,8 @@ export function SettingsModal({
                     type="button"
                     onClick={() => {
                       setTestResult(null)
+                      setModelsFeedback(null)
+                      setModelDropdownOpen(false)
                       onUpdateSettings({ ...settings, geminiApiKey: '' })
                       onToast('API-Key entfernt – Demo-/Offline-Modus aktiv.', 'info')
                     }}
@@ -257,6 +470,26 @@ export function SettingsModal({
                     <X className="h-4 w-4" />
                   </button>
                 )}
+
+                <button
+                  id="btn-load-gemini-models"
+                  type="button"
+                  disabled={loadingModels || testingConnection || !settings.geminiApiKey.trim()}
+                  onClick={() => void handleLoadModelsClick()}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-700/35 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 transition-all hover:bg-emerald-100 active:scale-[0.99] disabled:cursor-not-allowed disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400 dark:border-emerald-700/70 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-950 dark:disabled:border-stone-800 dark:disabled:bg-stone-900 dark:disabled:text-stone-500"
+                >
+                  {loadingModels ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Lade Modelle…</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Verfügbare Modelle laden</span>
+                    </>
+                  )}
+                </button>
               </div>
 
               <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-snug text-stone-500 dark:text-stone-400">
@@ -268,49 +501,174 @@ export function SettingsModal({
               </p>
             </div>
 
-            {/* Modell-Auswahl */}
+            {modelsFeedback && (
+              <div
+                id="gemini-models-feedback"
+                className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs font-medium ${
+                  modelsFeedback.tone === 'success'
+                    ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-200'
+                    : modelsFeedback.tone === 'warning'
+                      ? 'bg-amber-100 text-amber-950 dark:bg-amber-950/70 dark:text-amber-200'
+                      : 'bg-rose-100 text-rose-900 dark:bg-rose-950/70 dark:text-rose-200'
+                }`}
+              >
+                {modelsFeedback.tone === 'success' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                )}
+                <span className="leading-snug">{modelsFeedback.text}</span>
+              </div>
+            )}
+
+            {/* Dynamische Modell-Auswahl */}
             <div>
-              <label
-                htmlFor="select-gemini-model"
-                className="mb-1 block text-xs font-bold text-stone-700 dark:text-stone-300"
-              >
-                Gemini-Modell
-              </label>
-              <select
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="select-gemini-model"
+                  className="text-xs font-bold text-stone-700 dark:text-stone-300"
+                >
+                  Gemini-Modell
+                </label>
+                {availableModels.length > 0 && (
+                  <span className="text-[11px] font-semibold text-stone-500 tabular-nums dark:text-stone-400">
+                    {availableModels.length} verfügbar
+                  </span>
+                )}
+              </div>
+
+              <button
                 id="select-gemini-model"
-                value={settings.geminiModel}
-                onChange={(e) => {
-                  setTestResult(null)
-                  onUpdateSettings({
-                    ...settings,
-                    geminiModel: e.target.value as GeminiModelId,
-                  })
-                }}
-                className="min-h-[44px] w-full rounded-xl border border-stone-300 bg-white px-3 text-xs font-semibold text-stone-900 focus:border-emerald-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={modelDropdownOpen}
+                disabled={availableModels.length === 0}
+                onClick={() => setModelDropdownOpen((openState) => !openState)}
+                onKeyDown={handleModelTriggerKeyDown}
+                className="flex min-h-[54px] w-full items-center justify-between gap-2 rounded-xl border border-stone-300 bg-white px-3 py-2 text-left transition-colors focus:border-emerald-600 focus:outline-none disabled:cursor-default disabled:bg-stone-100/80 dark:border-stone-700 dark:bg-stone-950 dark:disabled:bg-stone-900/70"
               >
-                {GEMINI_MODEL_OPTIONS.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-1 text-[11px] text-stone-500 dark:text-stone-400">
-                {selectedModelMeta.hint}
-              </p>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-bold text-stone-900 dark:text-stone-100">
+                      {selectedModelOption
+                        ? selectedModelOption.displayName
+                        : !cleanSelectedModelId
+                          ? 'Noch kein Modell gewählt'
+                          : availableModels.length === 0
+                            ? 'Standard-Fallback (noch nicht geladen)'
+                            : 'Gespeichertes Modell (nicht in Liste)'}
+                    </span>
+                    {selectedModelOption && getModelBadgeLabel(selectedModelOption.id) && (
+                      <span className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                        {getModelBadgeLabel(selectedModelOption.id)}
+                      </span>
+                    )}
+                  </span>
+                  {cleanSelectedModelId && (
+                    <span className="mt-0.5 block truncate font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                      {cleanSelectedModelId}
+                    </span>
+                  )}
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-stone-500 transition-transform dark:text-stone-400 ${
+                    modelDropdownOpen ? 'rotate-180' : ''
+                  } ${availableModels.length === 0 ? 'opacity-35' : ''}`}
+                />
+              </button>
+
+              {modelDropdownOpen && availableModels.length > 0 && (
+                <div
+                  id="gemini-model-listbox"
+                  role="listbox"
+                  aria-label="Verfügbare Gemini-Modelle"
+                  className="mt-1.5 max-h-60 space-y-1 overflow-y-auto rounded-xl border border-stone-300 bg-white p-1.5 shadow-md dark:border-stone-700 dark:bg-stone-950"
+                >
+                  {availableModels.map((model) => {
+                    const selected = model.id === cleanSelectedModelId
+                    const badge = getModelBadgeLabel(model.id)
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => {
+                          setTestResult(null)
+                          setModelDropdownOpen(false)
+                          onUpdateSettings({
+                            ...settings,
+                            geminiModel: model.id,
+                          })
+                        }}
+                        className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          selected
+                            ? 'bg-emerald-50 text-emerald-950 dark:bg-emerald-950/70 dark:text-emerald-100'
+                            : 'text-stone-800 hover:bg-stone-100 dark:text-stone-200 dark:hover:bg-stone-900'
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-bold">{model.displayName}</span>
+                            {badge && (
+                              <span
+                                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                  selected
+                                    ? 'bg-emerald-200/80 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200'
+                                    : 'bg-stone-200/80 text-stone-700 dark:bg-stone-800 dark:text-stone-300'
+                                }`}
+                              >
+                                {badge}
+                              </span>
+                            )}
+                          </span>
+                          <span className="mt-0.5 block truncate font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                            {model.id}
+                          </span>
+                        </span>
+                        {selected && (
+                          <Check className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              {availableModels.length === 0 ? (
+                <p className="mt-1.5 text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                  {settings.geminiApiKey.trim()
+                    ? 'Tippe auf „Verfügbare Modelle laden“ oder „Verbindung testen“, um aktuelle Flash- & Pro-Modelle für deinen Key abzurufen.'
+                    : 'Gib zuerst deinen API-Key ein und lade die verfügbaren Modelle für dein Konto.'}
+                </p>
+              ) : (
+                <div className="mt-1.5 space-y-1">
+                  {!isSelectedModelInList && cleanSelectedModelId && (
+                    <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                      Hinweis: „{cleanSelectedModelId}“ ist nicht in der geladenen Liste. Bitte wähle
+                      ein verfügbares Modell aus.
+                    </p>
+                  )}
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                    Nur <code>generateContent</code>-Modelle (ohne TTS/Live/Bild/Video/Embedding)
+                    {modelsUpdatedLabel ? ` · Stand: ${modelsUpdatedLabel}` : ''}
+                  </p>
+                </div>
+              )}
             </div>
 
-            {/* Verbindung testen */}
+            {/* Verbindung testen (lädt Modelle automatisch mit) */}
             <button
               id="btn-test-gemini"
               type="button"
-              disabled={testingConnection || !settings.geminiApiKey.trim()}
+              disabled={testingConnection || loadingModels || !settings.geminiApiKey.trim()}
               onClick={() => void handleTestConnection()}
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 text-xs font-bold text-white transition-all hover:bg-emerald-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 dark:bg-emerald-600 dark:disabled:bg-stone-800 dark:disabled:text-stone-500"
             >
               {testingConnection ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Prüfe Verbindung…</span>
+                  <span>Lade Modelle & prüfe Verbindung…</span>
                 </>
               ) : (
                 <>
@@ -322,18 +680,31 @@ export function SettingsModal({
 
             {testResult && (
               <div
-                className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs font-medium ${
+                className={`space-y-2 rounded-xl px-3 py-2 text-xs font-medium ${
                   testResult.ok
                     ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-200'
                     : 'bg-rose-100 text-rose-900 dark:bg-rose-950/70 dark:text-rose-200'
                 }`}
               >
-                {testResult.ok ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="flex items-start gap-2">
+                  {testResult.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  )}
+                  <span className="leading-snug">{testResult.message}</span>
+                </div>
+                {!testResult.ok && testResult.errorCode === 'model_not_found' && (
+                  <button
+                    type="button"
+                    disabled={loadingModels}
+                    onClick={() => void handleLoadModelsClick()}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-rose-200/80 px-2.5 py-1 text-[11px] font-bold text-rose-950 hover:bg-rose-200 dark:bg-rose-900/70 dark:text-rose-100"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Modellliste jetzt neu laden</span>
+                  </button>
                 )}
-                <span className="leading-snug">{testResult.message}</span>
               </div>
             )}
           </section>

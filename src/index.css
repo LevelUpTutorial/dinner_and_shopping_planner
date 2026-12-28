@@ -45,7 +45,13 @@
   scrollbar-width: none;
 }
 
+.min-h-app {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 .pb-safe {
+  padding-bottom: 0.5rem;
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 

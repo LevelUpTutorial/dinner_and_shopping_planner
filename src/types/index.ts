@@ -21,11 +21,16 @@ export type RecipeKind = 'staple' | 'variation' | 'discovery'
 
 export type RatingValue = 'up' | 'down' | null
 
-export type GeminiModelId =
-  | 'gemini-2.5-flash'
-  | 'gemini-2.5-flash-lite'
-  | 'gemini-2.5-pro'
-  | 'gemini-2.0-flash'
+export type GeminiModelId = string
+
+export interface GeminiModelOption {
+  /** Modell-ID ohne das Präfix "models/", z. B. "gemini-2.5-flash" */
+  id: GeminiModelId
+  /** Lesbarer Anzeigename aus der Gemini API, z. B. "Gemini 2.5 Flash" */
+  displayName: string
+  /** Optionale Kurzbeschreibung aus der Gemini API */
+  description?: string
+}
 
 export type RecipeTag =
   | 'Vegetarisch'
@@ -298,8 +303,12 @@ export interface AppSettings {
   aisleOrder: AisleCategoryId[]
   /** Persönlicher Google Gemini API-Key (ausschließlich lokal in localStorage) */
   geminiApiKey: string
-  /** Gewähltes Gemini-Modell (Standard: gemini-2.5-flash) */
+  /** Gewählte Gemini-Modell-ID ohne "models/"-Präfix (z. B. gemini-flash-latest) */
   geminiModel: GeminiModelId
+  /** Dynamisch abgerufene & gefilterte Gemini-Modelle (lokal im localStorage gespeichert) */
+  availableGeminiModels: GeminiModelOption[]
+  /** ISO-Zeitstempel des letzten erfolgreichen Modell-Abrufs */
+  geminiModelsUpdatedAt: string | null
   /** Lokale Browser-Benachrichtigungen bei Radar-Treffern nach Prospekt-Import */
   radarNotificationsEnabled: boolean
 }

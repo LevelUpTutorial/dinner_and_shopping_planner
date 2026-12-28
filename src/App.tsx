@@ -8,7 +8,7 @@ import { RadarTab } from './components/radar/RadarTab'
 import { RecipesTab } from './components/recipes/RecipesTab'
 import { SettingsModal } from './components/SettingsModal'
 import { ShoppingTab } from './components/shopping/ShoppingTab'
-import { ToastBanner, type ToastMessage } from './components/ToastBanner'
+import { ToastBanner, type ToastAction, type ToastMessage } from './components/ToastBanner'
 import { applyRecipeRating, findRadarMatches } from './services/scoring'
 import {
   importAppStateJson,
@@ -40,20 +40,26 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('planner')
   const [plannerStep, setPlannerStep] = useState<PlannerStep>(1)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsReloadModelsToken, setSettingsReloadModelsToken] = useState(0)
   const [toast, setToast] = useState<ToastMessage | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
-    typeof window !== 'undefined'
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false,
   )
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     const listener = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches)
-    mq.addEventListener('change', listener)
-    return () => mq.removeEventListener('change', listener)
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', listener)
+      return () => mq.removeEventListener('change', listener)
+    }
+    mq.addListener(listener)
+    return () => mq.removeListener(listener)
   }, [])
 
   const isDarkResolved =
@@ -73,17 +79,27 @@ export default function App() {
   }, [state])
 
   const showToast = useCallback(
-    (text: string, tone: ToastMessage['tone'] = 'success') => {
+    (text: string, tone: ToastMessage['tone'] = 'success', action?: ToastAction) => {
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current)
       }
-      setToast({ id: Date.now(), text, tone })
-      toastTimerRef.current = window.setTimeout(() => {
-        setToast(null)
-      }, 3600)
+      setToast({ id: Date.now(), text, tone, action })
+      toastTimerRef.current = window.setTimeout(
+        () => {
+          setToast(null)
+        },
+        action ? 9000 : 3600,
+      )
     },
     [],
   )
+
+  const handleOpenSettings = useCallback((options?: { reloadModels?: boolean }) => {
+    if (options?.reloadModels) {
+      setSettingsReloadModelsToken((n) => n + 1)
+    }
+    setSettingsOpen(true)
+  }, [])
 
   const handleToggleTheme = () => {
     setState((prev) => ({
@@ -512,6 +528,8 @@ export default function App() {
     const fresh = resetToDemoState({
       geminiApiKey: state.settings.geminiApiKey,
       geminiModel: state.settings.geminiModel,
+      availableGeminiModels: state.settings.availableGeminiModels,
+      geminiModelsUpdatedAt: state.settings.geminiModelsUpdatedAt,
       radarNotificationsEnabled: state.settings.radarNotificationsEnabled,
     })
     setState(fresh)
@@ -545,13 +563,13 @@ export default function App() {
   )
 
   return (
-    <div className="min-h-dvh bg-[#f6f5f0] text-stone-900 dark:bg-[#101311] dark:text-stone-100">
+    <div className="min-h-app bg-[#f6f5f0] text-stone-900 dark:bg-[#101311] dark:text-stone-100">
       <Header
         activeTab={activeTab}
         theme={state.settings.theme}
         isDarkResolved={isDarkResolved}
         onToggleTheme={handleToggleTheme}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => handleOpenSettings()}
       />
 
       <main className="mx-auto max-w-md px-3.5 pt-3.5 pb-28">
@@ -571,7 +589,7 @@ export default function App() {
             onRateRecipe={handleRateRecipe}
             onSaveToStaples={handleSaveToStaples}
             onFinalizeShoppingList={handleFinalizeShoppingList}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={handleOpenSettings}
             onToast={showToast}
           />
         )}
@@ -641,6 +659,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         state={state}
+        autoReloadModelsToken={settingsReloadModelsToken}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onResetDemoData={handleResetDemoData}

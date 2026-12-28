@@ -3,6 +3,7 @@ import { SUPERMARKETS } from '../constants/markets'
 import { createDemoFlyers } from '../data/demoData'
 import type {
   GeminiModelId,
+  GeminiModelOption,
   LeftoverItem,
   OfferItem,
   PlannerConfig,
@@ -22,33 +23,28 @@ import {
 
 export const LARGE_PDF_THRESHOLD_BYTES = 15 * 1024 * 1024 // 15 MB
 export const MAX_SUPPORTED_PDF_BYTES = 60 * 1024 * 1024 // 60 MB
+export const GEMINI_MODELS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models'
 
-export const GEMINI_MODEL_OPTIONS: {
-  id: GeminiModelId
-  label: string
-  hint: string
-}[] = [
-  {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Empfohlen)',
-    hint: 'Schnell, günstig & ideal für Prospekt-PDFs und Rezepte',
-  },
-  {
-    id: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite',
-    hint: 'Besonders sparsam & sehr schnelle Antwortzeiten',
-  },
-  {
-    id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
-    hint: 'Höchste Genauigkeit bei komplexen Prospekten & Rezepten',
-  },
-  {
-    id: 'gemini-2.0-flash',
-    label: 'Gemini 2.0 Flash',
-    hint: 'Bewährtes schnelles Vorgängermodell',
-  },
-]
+export type GeminiErrorCode = 'model_not_found' | 'auth' | 'quota' | 'network' | 'unknown'
+
+export class GeminiApiError extends Error {
+  readonly code: GeminiErrorCode
+  readonly modelId?: string
+
+  constructor(message: string, code: GeminiErrorCode, modelId?: string) {
+    super(message)
+    this.name = 'GeminiApiError'
+    this.code = code
+    this.modelId = modelId
+  }
+}
+
+export interface RawGeminiApiModel {
+  name?: string
+  displayName?: string
+  description?: string
+  supportedGenerationMethods?: string[]
+}
 
 export interface GeminiRuntimeConfig {
   apiKey: string
@@ -80,6 +76,7 @@ export interface ConnectionTestResult {
   latencyMs: number
   model: GeminiModelId
   message: string
+  errorCode?: GeminiErrorCode
 }
 
 export interface AiRecipeRequestContext {
@@ -95,6 +92,7 @@ export interface AiRecipeRequestContext {
 
 export interface AIServiceInterface {
   isGeminiConfigured(config?: GeminiRuntimeConfig): boolean
+  fetchAvailableModels(apiKey: string): Promise<GeminiModelOption[]>
   testConnection(config: GeminiRuntimeConfig): Promise<ConnectionTestResult>
   parseFlyerPdf(
     file: File,
@@ -303,6 +301,276 @@ async function createRecipeResponseSchema(): Promise<Schema> {
   }
 }
 
+// ==================== DYNAMISCHE MODELL-ABFRAGE & FEHLERKLASSIFIZIERUNG ====================
+
+const EXCLUDED_SPECIAL_MODEL_REGEX =
+  /(?:^|[-_.\s/])(tts|live|veo)(?:$|[-_.\s/])|(audio|image|imagen|embedding|transcribe)/i
+
+export function stripModelsPrefix(name: string): string {
+  return name.trim().replace(/^models\//i, '').trim()
+}
+
+function parseGeminiVersion(id: string): number {
+  const match = id.match(/gemini-(\d+(?:\.\d+)?)/i)
+  if (!match) return 0
+  const parsed = Number.parseFloat(match[1])
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+function getModelSortTier(id: string): number {
+  const lower = id.toLowerCase()
+  const isGemini = lower.startsWith('gemini-')
+  const isFlash = /(?:^|[-_.])flash(?:$|[-_.])/.test(lower)
+  const isLatest = /(?:^|[-_.])latest(?:$|[-_.])/.test(lower)
+  const isPreviewOrExp = /(?:^|[-_.])(preview|exp|experimental)(?:$|[-_.])/.test(lower)
+
+  if (isGemini && isFlash && isLatest) return 0
+  if (isGemini && isFlash && !isPreviewOrExp) return 1
+  if (isGemini && isFlash && isPreviewOrExp) return 2
+  if (isGemini && isLatest) return 3
+  if (isGemini && !isPreviewOrExp) return 4
+  if (isGemini && isPreviewOrExp) return 5
+  return 6
+}
+
+function isSnapshotOrDatedModel(id: string): boolean {
+  return /(?:-\d{3,4}|-\d{2}-\d{2,4})$/.test(id)
+}
+
+function compareGeminiModels(a: GeminiModelOption, b: GeminiModelOption): number {
+  const tierDiff = getModelSortTier(a.id) - getModelSortTier(b.id)
+  if (tierDiff !== 0) return tierDiff
+
+  const versionDiff = parseGeminiVersion(b.id) - parseGeminiVersion(a.id)
+  if (versionDiff !== 0) return versionDiff
+
+  const aIsLite = /(?:^|[-_.])lite(?:$|[-_.])/.test(a.id.toLowerCase())
+  const bIsLite = /(?:^|[-_.])lite(?:$|[-_.])/.test(b.id.toLowerCase())
+  if (aIsLite !== bIsLite) return aIsLite ? 1 : -1
+
+  const aDated = isSnapshotOrDatedModel(a.id)
+  const bDated = isSnapshotOrDatedModel(b.id)
+  if (aDated !== bDated) return aDated ? 1 : -1
+
+  return a.id.localeCompare(b.id)
+}
+
+export function filterAndSortGeminiModels(rawModels: RawGeminiApiModel[]): GeminiModelOption[] {
+  const seen = new Set<string>()
+  const filtered: GeminiModelOption[] = []
+
+  for (const raw of rawModels) {
+    if (!raw || typeof raw.name !== 'string') continue
+    const methods = Array.isArray(raw.supportedGenerationMethods)
+      ? raw.supportedGenerationMethods
+      : []
+    if (!methods.includes('generateContent')) continue
+
+    const id = stripModelsPrefix(raw.name)
+    if (!id || seen.has(id)) continue
+
+    const displayName =
+      typeof raw.displayName === 'string' && raw.displayName.trim() ? raw.displayName.trim() : id
+
+    if (EXCLUDED_SPECIAL_MODEL_REGEX.test(id) || EXCLUDED_SPECIAL_MODEL_REGEX.test(displayName)) {
+      continue
+    }
+
+    seen.add(id)
+    const description =
+      typeof raw.description === 'string' && raw.description.trim()
+        ? raw.description.trim()
+        : undefined
+    filtered.push(description ? { id, displayName, description } : { id, displayName })
+  }
+
+  return filtered.sort(compareGeminiModels)
+}
+
+function extractHttpStatus(err: unknown): number | undefined {
+  if (typeof err !== 'object' || err === null) return undefined
+  const record = err as Record<string, unknown>
+  if (typeof record.status === 'number') return record.status
+  if (typeof record.statusCode === 'number') return record.statusCode
+  if (typeof record.code === 'number') return record.code
+  return undefined
+}
+
+export function detectGeminiErrorCode(err: unknown): GeminiErrorCode {
+  if (err instanceof GeminiApiError) return err.code
+
+  const status = extractHttpStatus(err)
+  const raw = err instanceof Error ? err.message : String(err)
+  const lower = raw.toLowerCase()
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api key not valid') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  ) {
+    return 'auth'
+  }
+
+  if (
+    status === 429 ||
+    lower.includes('429') ||
+    lower.includes('quota') ||
+    lower.includes('resource_exhausted')
+  ) {
+    return 'quota'
+  }
+
+  if (
+    status === 404 ||
+    lower.includes('404') ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('does not exist') ||
+    lower.includes('not supported for generatecontent')
+  ) {
+    return 'model_not_found'
+  }
+
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('network') ||
+    lower.includes('load failed') ||
+    lower.includes('aborterror') ||
+    lower.includes('aborted')
+  ) {
+    return 'network'
+  }
+
+  return 'unknown'
+}
+
+export function isGeminiModelNotFoundError(err: unknown): boolean {
+  return detectGeminiErrorCode(err) === 'model_not_found'
+}
+
+export function toGeminiApiError(err: unknown, modelId?: string): GeminiApiError {
+  if (err instanceof GeminiApiError) return err
+
+  const code = detectGeminiErrorCode(err)
+  const raw = err instanceof Error ? err.message : String(err)
+  const cleanModel = modelId ? stripModelsPrefix(modelId) : ''
+
+  switch (code) {
+    case 'auth':
+      return new GeminiApiError(
+        'API-Key ungültig oder nicht berechtigt. Bitte prüfe deinen Key in Google AI Studio.',
+        'auth',
+        cleanModel || undefined,
+      )
+    case 'quota':
+      return new GeminiApiError(
+        'Gemini Kontingent / Rate-Limit erreicht. Bitte kurz warten oder in den Einstellungen ein anderes Flash-Modell wählen.',
+        'quota',
+        cleanModel || undefined,
+      )
+    case 'model_not_found':
+      return new GeminiApiError(
+        cleanModel
+          ? `Das gespeicherte Gemini-Modell „${cleanModel}“ existiert nicht mehr (404). Bitte lade die verfügbaren Modelle in den Einstellungen neu.`
+          : 'Das gespeicherte Gemini-Modell existiert nicht mehr (404). Bitte lade die verfügbaren Modelle in den Einstellungen neu.',
+        'model_not_found',
+        cleanModel || undefined,
+      )
+    case 'network':
+      return new GeminiApiError(
+        'Netzwerkfehler oder Zeitüberschreitung bei der Verbindung zur Google Gemini API. Bitte Internetverbindung prüfen.',
+        'network',
+        cleanModel || undefined,
+      )
+    default:
+      return new GeminiApiError(
+        `Gemini-Anfrage fehlgeschlagen: ${raw.slice(0, 160)}`,
+        'unknown',
+        cleanModel || undefined,
+      )
+  }
+}
+
+export async function fetchAvailableModels(apiKey: string): Promise<GeminiModelOption[]> {
+  const trimmedKey = apiKey.trim()
+  if (!trimmedKey) {
+    throw new GeminiApiError('Bitte zuerst einen Gemini API-Key eingeben.', 'auth')
+  }
+
+  const allRawModels: RawGeminiApiModel[] = []
+  let pageToken: string | undefined
+  const maxPages = 5
+
+  for (let page = 0; page < maxPages; page++) {
+    const params = new URLSearchParams({
+      key: trimmedKey,
+      pageSize: '100',
+    })
+    if (pageToken) {
+      params.set('pageToken', pageToken)
+    }
+
+    const url = `${GEMINI_MODELS_ENDPOINT}?${params.toString()}`
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timeoutId =
+      controller !== null
+        ? globalThis.setTimeout(() => controller.abort(), 15000)
+        : null
+
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
+        signal: controller?.signal,
+      })
+    } catch (err) {
+      if (timeoutId !== null) globalThis.clearTimeout(timeoutId)
+      throw toGeminiApiError(err)
+    } finally {
+      if (timeoutId !== null) globalThis.clearTimeout(timeoutId)
+    }
+
+    if (!response.ok) {
+      let apiMsg = `HTTP ${response.status}`
+      try {
+        const errBody = (await response.json()) as {
+          error?: { message?: string; status?: string }
+        }
+        const detail = [errBody.error?.status, errBody.error?.message].filter(Boolean).join(': ')
+        if (detail) apiMsg = `${response.status} ${detail}`
+      } catch {
+        // Ignorieren, falls Antwort kein JSON ist
+      }
+
+      const syntheticErr = Object.assign(new Error(apiMsg), { status: response.status })
+      throw toGeminiApiError(syntheticErr)
+    }
+
+    const data = (await response.json()) as {
+      models?: RawGeminiApiModel[]
+      nextPageToken?: string
+    }
+
+    if (Array.isArray(data.models)) {
+      allRawModels.push(...data.models)
+    }
+
+    if (!data.nextPageToken) {
+      break
+    }
+    pageToken = data.nextPageToken
+  }
+
+  return filterAndSortGeminiModels(allRawModels)
+}
+
 // ==================== HELPERS ====================
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -313,24 +581,6 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
     chunks.push(String.fromCharCode(...slice))
   }
   return btoa(chunks.join(''))
-}
-
-function formatGeminiError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err)
-  const lower = raw.toLowerCase()
-  if (lower.includes('api key not valid') || lower.includes('api_key_invalid') || lower.includes('401') || lower.includes('403')) {
-    return 'API-Key ungültig oder nicht berechtigt. Bitte prüfe deinen Key in Google AI Studio.'
-  }
-  if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')) {
-    return 'Gemini Kontingent / Rate-Limit erreicht. Bitte kurz warten oder auf Gemini 2.5 Flash-Lite wechseln.'
-  }
-  if (lower.includes('404') || lower.includes('not found')) {
-    return 'Das gewählte Gemini-Modell ist aktuell nicht erreichbar. Bitte wechsle auf Gemini 2.5 Flash.'
-  }
-  if (lower.includes('failed to fetch') || lower.includes('network')) {
-    return 'Netzwerkfehler bei der Verbindung zur Google Gemini API. Bitte Internetverbindung prüfen.'
-  }
-  return `Gemini-Anfrage fehlgeschlagen: ${raw.slice(0, 160)}`
 }
 
 async function splitPdfIntoBase64Chunks(
@@ -539,14 +789,29 @@ class GeminiAIService implements AIServiceInterface {
     return Boolean(config?.apiKey && config.apiKey.trim().length >= 10)
   }
 
+  async fetchAvailableModels(apiKey: string): Promise<GeminiModelOption[]> {
+    return fetchAvailableModels(apiKey)
+  }
+
   async testConnection(config: GeminiRuntimeConfig): Promise<ConnectionTestResult> {
     const started = performance.now()
+    const cleanModel = stripModelsPrefix(config.model)
     if (!config.apiKey.trim()) {
       return {
         ok: false,
         latencyMs: 0,
-        model: config.model,
+        model: cleanModel,
         message: 'Bitte zuerst einen Gemini API-Key eingeben.',
+        errorCode: 'auth',
+      }
+    }
+    if (!cleanModel) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        model: '',
+        message: 'Bitte zuerst verfügbare Modelle laden und ein Gemini-Modell auswählen.',
+        errorCode: 'model_not_found',
       }
     }
 
@@ -554,7 +819,7 @@ class GeminiAIService implements AIServiceInterface {
       const { GoogleGenAI } = await import('@google/genai')
       const ai = new GoogleGenAI({ apiKey: config.apiKey.trim() })
       const response = await ai.models.generateContent({
-        model: config.model,
+        model: cleanModel,
         contents: 'Antworte nur mit: OK',
         config: {
           maxOutputTokens: 16,
@@ -566,15 +831,17 @@ class GeminiAIService implements AIServiceInterface {
       return {
         ok: true,
         latencyMs,
-        model: config.model,
-        message: `Verbindung erfolgreich (${latencyMs} ms · ${config.model}${reply ? ` · „${reply.slice(0, 20)}“` : ''}).`,
+        model: cleanModel,
+        message: `Verbindung erfolgreich (${latencyMs} ms · ${cleanModel}${reply ? ` · „${reply.slice(0, 20)}“` : ''}).`,
       }
     } catch (err) {
+      const apiErr = toGeminiApiError(err, cleanModel)
       return {
         ok: false,
         latencyMs: Math.round(performance.now() - started),
-        model: config.model,
-        message: formatGeminiError(err),
+        model: cleanModel,
+        message: apiErr.message,
+        errorCode: apiErr.code,
       }
     }
   }
@@ -641,6 +908,14 @@ class GeminiAIService implements AIServiceInterface {
     }
 
     // Echter multimodaler Gemini PDF-Import
+    const cleanModel = stripModelsPrefix(config!.model)
+    if (!cleanModel) {
+      throw new GeminiApiError(
+        'Kein Gemini-Modell ausgewählt. Bitte lade die verfügbaren Modelle in den Einstellungen neu.',
+        'model_not_found',
+      )
+    }
+
     const { chunks } = await splitPdfIntoBase64Chunks(file, onProgress)
     const { GoogleGenAI } = await import('@google/genai')
     const flyerSchema = await createFlyerResponseSchema()
@@ -675,7 +950,7 @@ WICHTIGE REGELN:
 
       try {
         const response = await ai.models.generateContent({
-          model: config!.model,
+          model: cleanModel,
           contents: [
             {
               role: 'user',
@@ -729,7 +1004,7 @@ WICHTIGE REGELN:
           }
         }
       } catch (err) {
-        throw new Error(formatGeminiError(err))
+        throw toGeminiApiError(err, cleanModel)
       }
     }
 
@@ -756,9 +1031,9 @@ WICHTIGE REGELN:
       validUntil: finalValidUntil,
       offers: deduped,
       parserMode: 'gemini',
-      modelUsed: config!.model,
+      modelUsed: cleanModel,
       chunkCount: chunks.length,
-      notice: `${deduped.length} Lebensmittel-Angebote für ${marketName} mit ${config!.model} extrahiert.`,
+      notice: `${deduped.length} Lebensmittel-Angebote für ${marketName} mit ${cleanModel} extrahiert.`,
     }
   }
 
@@ -768,6 +1043,14 @@ WICHTIGE REGELN:
   ): Promise<Recipe | null> {
     if (!this.isGeminiConfigured(config)) {
       return null
+    }
+
+    const cleanModel = stripModelsPrefix(config.model)
+    if (!cleanModel) {
+      throw new GeminiApiError(
+        'Kein Gemini-Modell ausgewählt. Bitte lade die verfügbaren Modelle in den Einstellungen neu.',
+        'model_not_found',
+      )
     }
 
     const { GoogleGenAI } = await import('@google/genai')
@@ -870,7 +1153,7 @@ ${context.excludedRecipeNames.join(', ') || 'keine'}`
 
     try {
       const response = await ai.models.generateContent({
-        model: config.model,
+        model: cleanModel,
         contents: prompt,
         config: {
           systemInstruction:
@@ -970,7 +1253,7 @@ ${context.excludedRecipeNames.join(', ') || 'keine'}`
         rating: null,
       }
     } catch (err) {
-      throw new Error(formatGeminiError(err))
+      throw toGeminiApiError(err, cleanModel)
     }
   }
 }

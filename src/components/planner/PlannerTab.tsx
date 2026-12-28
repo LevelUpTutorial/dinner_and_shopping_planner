@@ -1,6 +1,12 @@
+import { AlertTriangle, RefreshCw, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import type { ToastAction } from '../ToastBanner'
 import { PRIMARY_MARKETS } from '../../constants/markets'
-import { aiService, type GeminiRuntimeConfig } from '../../services/aiService'
+import {
+  aiService,
+  isGeminiModelNotFoundError,
+  type GeminiRuntimeConfig,
+} from '../../services/aiService'
 import {
   buildMarketComparisons,
   evaluateRecipeForPlan,
@@ -44,8 +50,8 @@ interface PlannerTabProps {
     option: MarketComparisonOption,
     selectedRadarOffers: OfferItem[],
   ) => void
-  onOpenSettings: () => void
-  onToast: (text: string, tone?: 'success' | 'info' | 'warning') => void
+  onOpenSettings: (options?: { reloadModels?: boolean }) => void
+  onToast: (text: string, tone?: 'success' | 'info' | 'warning', action?: ToastAction) => void
 }
 
 export function PlannerTab({
@@ -73,6 +79,10 @@ export function PlannerTab({
   const [selectedRadarOfferIds, setSelectedRadarOfferIds] = useState<string[]>([])
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false)
   const [generatingDayIndex, setGeneratingDayIndex] = useState<number | null>(null)
+  const [modelNotFoundAlert, setModelNotFoundAlert] = useState<{
+    modelId: string
+    message: string
+  } | null>(null)
 
   const geminiConfig: GeminiRuntimeConfig = useMemo(
     () => ({
@@ -82,6 +92,19 @@ export function PlannerTab({
     [state.settings.geminiApiKey, state.settings.geminiModel],
   )
   const isGeminiActive = aiService.isGeminiConfigured(geminiConfig)
+
+  const activeModelNotFoundAlert =
+    modelNotFoundAlert && modelNotFoundAlert.modelId === state.settings.geminiModel
+      ? modelNotFoundAlert.message
+      : null
+
+  const notifyModelNotFound = (message: string) => {
+    setModelNotFoundAlert({ modelId: state.settings.geminiModel, message })
+    onToast(message, 'warning', {
+      label: 'Einstellungen öffnen & neu laden',
+      onClick: () => onOpenSettings({ reloadModels: true }),
+    })
+  }
 
   const combinedRecipes = useMemo(
     () => [...state.recipes, ...state.aiDraftRecipes],
@@ -157,6 +180,7 @@ export function PlannerTab({
     }
 
     let aiFallbackWarning = false
+    let modelNotFoundMsg: string | null = null
 
     for (const slot of targetSlotIndices) {
       try {
@@ -199,7 +223,14 @@ export function PlannerTab({
             synergyNotes: evaluated.synergyNotes,
           }
         }
-      } catch {
+      } catch (err) {
+        if (isGeminiModelNotFoundError(err)) {
+          modelNotFoundMsg =
+            err instanceof Error
+              ? err.message
+              : `Das gespeicherte Gemini-Modell „${geminiConfig.model}“ existiert nicht mehr (404). Bitte lade die Modellliste in den Einstellungen neu.`
+          break
+        }
         aiFallbackWarning = true
       }
     }
@@ -208,7 +239,9 @@ export function PlannerTab({
     onSetCurrentPlan(nextPlan, createdAiDrafts)
     onChangeStep(3)
 
-    if (createdAiDrafts.length > 0) {
+    if (modelNotFoundMsg) {
+      notifyModelNotFound(modelNotFoundMsg)
+    } else if (createdAiDrafts.length > 0) {
       onToast(
         `Essensplan erstellt inkl. ${createdAiDrafts.length} Gemini KI-${createdAiDrafts.length === 1 ? 'Vorschlag' : 'Vorschlägen'}!`,
         'success',
@@ -288,7 +321,11 @@ export function PlannerTab({
       )
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'KI-Vorschlag fehlgeschlagen.'
-      onToast(msg, 'warning')
+      if (isGeminiModelNotFoundError(err)) {
+        notifyModelNotFound(msg)
+      } else {
+        onToast(msg, 'warning')
+      }
     } finally {
       setGeneratingDayIndex(null)
     }
@@ -457,6 +494,43 @@ export function PlannerTab({
         onSelectStep={onChangeStep}
       />
 
+      {activeModelNotFoundAlert && (
+        <div
+          id="gemini-model-404-banner"
+          role="alert"
+          className="animate-fade-in rounded-2xl border border-amber-300 bg-amber-50 p-3.5 shadow-2xs dark:border-amber-800 dark:bg-amber-950/60"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4.5 w-4.5 shrink-0 text-amber-700 dark:text-amber-300" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="text-xs font-bold text-amber-950 dark:text-amber-100">
+                Gespeichertes Gemini-Modell nicht mehr verfügbar (404)
+              </p>
+              <p className="text-xs leading-snug text-amber-900 dark:text-amber-200">
+                {activeModelNotFoundAlert}
+              </p>
+              <button
+                id="btn-404-open-settings"
+                type="button"
+                onClick={() => onOpenSettings({ reloadModels: true })}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-800 px-3 text-xs font-bold text-white transition-colors hover:bg-amber-900 active:scale-[0.98] dark:bg-amber-700 dark:hover:bg-amber-600"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>In Einstellungen neu laden</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setModelNotFoundAlert(null)}
+              aria-label="Hinweis schließen"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-amber-800 hover:bg-amber-200/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {step === 1 && (
         <Step1Flyers
           flyers={state.flyers}
@@ -470,6 +544,7 @@ export function PlannerTab({
           onAddManualOffer={onAddManualOffer}
           onAddOfferToShoppingList={onAddOfferToShoppingList}
           onOpenSettings={onOpenSettings}
+          onGeminiModelNotFound={notifyModelNotFound}
           onNext={() => onChangeStep(2)}
           onToast={onToast}
         />

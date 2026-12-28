@@ -26,10 +26,12 @@ import {
 } from '../../constants/markets'
 import {
   aiService,
+  isGeminiModelNotFoundError,
   type GeminiRuntimeConfig,
   type ParsedFlyerResult,
   type PdfParseProgress,
 } from '../../services/aiService'
+import type { ToastAction } from '../ToastBanner'
 import { sendRadarHitNotification } from '../../services/notifications'
 import { findRadarMatchesForOffers } from '../../services/scoring'
 import type {
@@ -62,9 +64,10 @@ interface Step1FlyersProps {
   onClearFlyer: (market: SupermarketId) => void
   onAddManualOffer: (market: SupermarketId, offer: OfferItem) => void
   onAddOfferToShoppingList: (offer: OfferItem) => void
-  onOpenSettings: () => void
+  onOpenSettings: (options?: { reloadModels?: boolean }) => void
+  onGeminiModelNotFound?: (message: string) => void
   onNext: () => void
-  onToast: (text: string, tone?: 'success' | 'info' | 'warning') => void
+  onToast: (text: string, tone?: 'success' | 'info' | 'warning', action?: ToastAction) => void
 }
 
 export function Step1Flyers({
@@ -79,6 +82,7 @@ export function Step1Flyers({
   onAddManualOffer,
   onAddOfferToShoppingList,
   onOpenSettings,
+  onGeminiModelNotFound,
   onNext,
   onToast,
 }: Step1FlyersProps) {
@@ -131,7 +135,18 @@ export function Step1Flyers({
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Fehler beim Verarbeiten der Prospekt-PDF.'
-      onToast(msg, 'warning')
+      if (isGeminiModelNotFoundError(err)) {
+        if (onGeminiModelNotFound) {
+          onGeminiModelNotFound(msg)
+        } else {
+          onToast(msg, 'warning', {
+            label: 'Einstellungen öffnen & neu laden',
+            onClick: () => onOpenSettings({ reloadModels: true }),
+          })
+        }
+      } else {
+        onToast(msg, 'warning')
+      }
     } finally {
       setUploadingMarket(null)
       setParseProgress(null)
@@ -453,7 +468,7 @@ export function Step1Flyers({
           <button
             id="btn-setup-gemini-shortcut"
             type="button"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings()}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-emerald-700 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-800 active:scale-95"
           >
             <KeyRound className="h-3.5 w-3.5" />

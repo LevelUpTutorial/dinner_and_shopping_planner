@@ -1,20 +1,43 @@
 import { DEFAULT_AISLE_ORDER } from '../constants/markets'
 import { createDemoAppState } from '../data/demoData'
-import type { AppState, GeminiModelId, SupermarketId } from '../types'
+import type { AppState, GeminiModelId, GeminiModelOption, SupermarketId } from '../types'
 import { toIsoDate } from '../utils/dateAndFormat'
 
 const STORAGE_KEY = 'smart_kochplaner_state_v1'
-const CURRENT_VERSION = 2
-
-const VALID_GEMINI_MODELS = new Set<GeminiModelId>([
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-  'gemini-2.0-flash',
-])
+const CURRENT_VERSION = 3
+const DEFAULT_FALLBACK_MODEL: GeminiModelId = 'gemini-flash-latest'
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function normalizeModelId(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  return raw.trim().replace(/^models\//i, '').trim()
+}
+
+function sanitizeAvailableModels(raw: unknown): GeminiModelOption[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const result: GeminiModelOption[] = []
+
+  for (const item of raw) {
+    if (!isObject(item)) continue
+    const id = normalizeModelId(item.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const displayName =
+      typeof item.displayName === 'string' && item.displayName.trim()
+        ? item.displayName.trim()
+        : id
+    const description =
+      typeof item.description === 'string' && item.description.trim()
+        ? item.description.trim()
+        : undefined
+    result.push(description ? { id, displayName, description } : { id, displayName })
+  }
+
+  return result
 }
 
 function hydrateState(raw: unknown, preserveApiKey?: string): AppState {
@@ -45,11 +68,16 @@ function hydrateState(raw: unknown, preserveApiKey?: string): AppState {
     parsed.settings?.geminiApiKey ?? parsed.settings?.geminiApiKeyPlaceholder ?? ''
   const finalApiKey = incomingKey.trim() || preserveApiKey?.trim() || ''
 
-  const incomingModel = parsed.settings?.geminiModel
+  const availableGeminiModels = sanitizeAvailableModels(parsed.settings?.availableGeminiModels)
+  const incomingModel = normalizeModelId(parsed.settings?.geminiModel)
   const geminiModel: GeminiModelId =
-    incomingModel && VALID_GEMINI_MODELS.has(incomingModel)
-      ? incomingModel
-      : 'gemini-2.5-flash'
+    incomingModel || availableGeminiModels[0]?.id || DEFAULT_FALLBACK_MODEL
+
+  const geminiModelsUpdatedAt =
+    typeof parsed.settings?.geminiModelsUpdatedAt === 'string' &&
+    parsed.settings.geminiModelsUpdatedAt.trim()
+      ? parsed.settings.geminiModelsUpdatedAt.trim()
+      : null
 
   return {
     version: CURRENT_VERSION,
@@ -103,6 +131,8 @@ function hydrateState(raw: unknown, preserveApiKey?: string): AppState {
       aisleOrder,
       geminiApiKey: finalApiKey,
       geminiModel,
+      availableGeminiModels,
+      geminiModelsUpdatedAt,
       radarNotificationsEnabled: Boolean(parsed.settings?.radarNotificationsEnabled),
     },
   }
@@ -134,6 +164,8 @@ export function saveAppState(state: AppState): void {
 export function resetToDemoState(preserveGeminiConfig?: {
   geminiApiKey: string
   geminiModel: GeminiModelId
+  availableGeminiModels?: GeminiModelOption[]
+  geminiModelsUpdatedAt?: string | null
   radarNotificationsEnabled: boolean
 }): AppState {
   const fresh = createDemoAppState(toIsoDate())
@@ -142,6 +174,8 @@ export function resetToDemoState(preserveGeminiConfig?: {
       ...fresh.settings,
       geminiApiKey: preserveGeminiConfig.geminiApiKey,
       geminiModel: preserveGeminiConfig.geminiModel,
+      availableGeminiModels: preserveGeminiConfig.availableGeminiModels ?? [],
+      geminiModelsUpdatedAt: preserveGeminiConfig.geminiModelsUpdatedAt ?? null,
       radarNotificationsEnabled: preserveGeminiConfig.radarNotificationsEnabled,
     }
   }

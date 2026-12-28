@@ -1211,7 +1211,9 @@ export function createDemoAppState(todayIso: string = toIsoDate()): AppState {
       discoverySlotsPerPlan: 1,
       aisleOrder: [...DEFAULT_AISLE_ORDER],
       geminiApiKey: '',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-flash-latest',
+      availableGeminiModels: [],
+      geminiModelsUpdatedAt: null,
       radarNotificationsEnabled: false,
     },
   }

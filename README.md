@@ -31,15 +31,16 @@ Mobile-first Web-App (PWA-fähig) auf Deutsch für flexible Essensplanung, Angeb
 ### 4. Rezepte, Schnäppchen-Radar & Lokales Backup
 - **Rezepte (Tab *Rezepte*):** Suche, Tag-Filter, vollständiges CRUD, Rotations-Status (*Bereit*, *Malus aktiv*, *Gesperrt noch X Tage*) und Daumen-Bewertungen.
 - **Schnäppchen-Radar (Tab *Radar*):** Vorratsartikel mit Zielzeitraum, optionalem Zielpreis und bevorzugten Märkten. Unmittelbarer unscharfer Abgleich nach jedem PDF-Import, prominentes rotes Treffer-Banner mit 1-Tap **„Auf Einkaufsliste“**, rotes Tab-Badge und optionale lokale Browser-Benachrichtigungen (Web Notifications API).
-- **Einstellungen & Backup:** Persönlicher Gemini API-Key + Modellwahl (Standard: `gemini-2.5-flash`) + **„Verbindung testen“**, Laufweg-Reihenfolge, Darstellung (System/Hell/Dunkel), Entdeckungs-Anteil, **„Daten sichern (JSON-Export)“**, **„Backup wiederherstellen (JSON-Import)“** und **„Demo-Daten zurücksetzen“**.
+- **Einstellungen & Backup:** Persönlicher Gemini API-Key + **dynamische Modellabfrage** (**„Verfügbare Modelle laden“** über `v1beta/models`, automatisch mit **„Verbindung testen“** ausgeführt, gefiltert auf `generateContent`-Modelle ohne Spezialmodelle, mit `gemini-*-flash` & `latest`-Aliasen oben, zweizeiliger Anzeige aus `displayName` + Modell-ID sowie lokalem Cache im `localStorage` und 404-Direktlink zum Neu-Laden), Laufweg-Reihenfolge, Darstellung (System/Hell/Dunkel), Entdeckungs-Anteil, **„Daten sichern (JSON-Export)“**, **„Backup wiederherstellen (JSON-Import)“** und **„Demo-Daten zurücksetzen“**.
 
 ---
 
-## Tech-Stack
+## Tech-Stack & Browser-Kompatibilität
 
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4 (`@tailwindcss/vite`), `lucide-react`
 - **KI & PDF (lazy-loaded):** `@google/genai`, `pdf-lib`
 - **Qualitätssicherung:** Vitest (Unit-Tests), Oxlint, TypeScript (`tsc -b`)
+- **Browser-Kompatibilität:** Optimiert für **Chrome**, **Brave**, **Kiwi Browser**, **Firefox**, **Safari** und **Edge** durch explizite ES2020/CSS-Build-Targets (`chrome95`, `safari15`, `firefox102`), `100vh`/`100dvh`-Fallbacks und standardkonforme Web-APIs.
 
 ---
 
@@ -62,18 +63,18 @@ src/
     dateAndFormat.ts              # Datums-, Euro-, Mengen- & Key-Formatierung
     offerNormalizer.ts            # Normalisierung & Deduplizierung extrahierter Prospekt-Angebote
   services/
-    aiService.ts                  # Google Gemini API (PDF-Parsing, Rezept-KI, Verbindungstest) + Offline-Fallback
+    aiService.ts                  # Google Gemini API (dynamische Modellliste, PDF-Parsing, Rezept-KI, Verbindungstest, 404-Erkennung) + Offline-Fallback
     notifications.ts              # Web Notifications API für Radar-Treffer
     scoring.ts                    # Rotation, Scoring, Planer, Preisvergleich & unscharfes Radar-Matching
-    storage.ts                    # localStorage-Persistenz, Schema-Migration & JSON-Backup
+    storage.ts                    # localStorage-Persistenz, Schema-Migration (v3) & JSON-Backup
     whatsappFormatter.ts          # WhatsApp-Export, Share-API, Clipboard & Markt/Laufweg-Gruppierung
-    __tests__/                    # Vitest Unit-Tests (scoring, offerNormalizer, whatsappFormatter)
+    __tests__/                    # Vitest Unit-Tests (aiService, storage, scoring, offerNormalizer, whatsappFormatter)
   components/
     Header.tsx                    # Kompakter Sticky-Header mit Theme- & Settings-Buttons
     BottomNav.tsx                 # Feste 5-Tab Bottom-Navigation mit Live-Badges
     PortalModal.tsx               # React-Portal-Modal oberhalb der Bottom-Navigation
-    SettingsModal.tsx             # Gemini-Config, Benachrichtigungen, Laufweg, Backup & Demo-Reset
-    ToastBanner.tsx               # Status-Benachrichtigungen unterhalb des Headers
+    SettingsModal.tsx             # Dynamische Gemini-Modellauswahl, Benachrichtigungen, Laufweg, Backup & Demo-Reset
+    ToastBanner.tsx               # Status-Benachrichtigungen unterhalb des Headers (inkl. optionaler Aktions-Buttons)
     planner/                      # PlannerTab, PlannerStepper, Step1Flyers..Step4Comparison
     shopping/ShoppingTab.tsx      # Einkaufsliste, WhatsApp-Export, Quick-Add & Wake Lock
     recipes/RecipesTab.tsx        # Rezeptverwaltung (CRUD, Filter, Rotation)
@@ -96,8 +97,9 @@ npm run preview  # Gebauten Production-Stand lokal prüfen
 
 ### Google Gemini API einrichten (optional)
 1. Kostenlosen bzw. persönlichen API-Key in [Google AI Studio](https://aistudio.google.com/apikey) erstellen.
-2. In der App oben rechts auf **Einstellungen** tippen, den Key im Bereich **Google Gemini API** eintragen und **„Verbindung testen“** drücken.
-3. Ohne API-Key bleibt die App vollständig nutzbar im lokalen **Demo-/Offline-Modus**.
+2. In der App oben rechts auf **Einstellungen** tippen, den Key im Bereich **Google Gemini API** eintragen und **„Verfügbare Modelle laden“** oder direkt **„Verbindung testen“** drücken.
+3. Ein passendes schnelles Flash- oder `latest`-Modell aus der geladenen Liste auswählen (wird lokal im `localStorage` gespeichert; falls ein Modell später nicht mehr existiert (404), führt ein Hinweis direkt zurück in die Einstellungen zum Neu-Laden).
+4. Ohne API-Key bleibt die App vollständig nutzbar im lokalen **Demo-/Offline-Modus**.
 
 ### GitHub Pages Deployment
 `vite.config.ts` nutzt `base: './'`, sodass der gesamte Inhalt von `dist/` nach `npm run build` ohne Pfadanpassung direkt über GitHub Pages oder jeden statischen Webhost ausgeliefert werden kann.
