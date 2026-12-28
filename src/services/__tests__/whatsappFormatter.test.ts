@@ -89,4 +89,20 @@ describe('formatShoppingListForWhatsApp', () => {
     })
     expect(text).toContain('✅ 500 g Möhren')
   })
+
+  it('formats shoppingDate and concrete cookingDates in the WhatsApp header', () => {
+    const datedList: ShoppingListState = {
+      ...sampleList,
+      daysCount: 3,
+      shoppingDate: '2027-01-04',
+      cookingDates: ['2027-01-05', '2027-01-06', '2027-01-08'],
+    }
+    const text = formatShoppingListForWhatsApp(datedList, {
+      aisleOrder: DEFAULT_AISLE_ORDER,
+      includeChecked: false,
+    })
+    expect(text).toContain(
+      '🛒 *Einkaufsliste für Mo, 04.01.* (Kochen: Di 05.01., Mi 06.01., Fr 08.01.)',
+    )
+  })
 })

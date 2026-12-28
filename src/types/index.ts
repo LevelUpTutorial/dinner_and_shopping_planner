@@ -183,7 +183,12 @@ export interface CookingHistoryEntry {
 }
 
 export interface PlannerConfig {
-  days: number // 1-7
+  /** Anzahl geplanter Kochtage (synchronisiert mit cookingDates.length) */
+  days: number
+  /** Konkrete gewählte Kochtage als sortierte ISO-Daten (YYYY-MM-DD) */
+  cookingDates: string[]
+  /** Geplanter Einkaufstag als ISO-Datum (YYYY-MM-DD) */
+  shoppingDate: string
   servings: number // 0.5er Schritte, z. B. 2.5, 3
   vegetarianOnly: boolean
   selectedTags: string[]
@@ -217,6 +222,8 @@ export interface MatchedLeftoverBadge {
 
 export interface PlannedDay {
   dayIndex: number // 0-basiert
+  /** Konkretes geplantes Kochdatum (YYYY-MM-DD) */
+  date: string
   recipeId: string
   confirmed: boolean
   score: ScoreBreakdown
@@ -262,6 +269,10 @@ export interface ShoppingListState {
   id: string
   createdAt: string
   daysCount: number
+  /** Geplanter Einkaufstag (YYYY-MM-DD) */
+  shoppingDate?: string | null
+  /** Konkrete geplante Kochtage (sortierte YYYY-MM-DD Liste) */
+  cookingDates?: string[]
   servings: number
   strategy: 'aldi_sued' | 'lidl' | 'combined' | 'manual'
   items: ShoppingItem[]

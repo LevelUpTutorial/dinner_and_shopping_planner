@@ -10,7 +10,7 @@ Diese Datei dokumentiert Architektur, Regeln, Konventionen und Qualitätstore f�
 
 ## 2. Produkt- & Architektur-Invarianten
 1. **100 % lokal im Client (kein Backend, keine externe Datenbank):**
-   - Gesamter App-Zustand liegt im `localStorage` unter dem Schlüssel `smart_kochplaner_state_v1` (aktuelles Schema: `version: 3`, verwaltet in `src/services/storage.ts`).
+   - Gesamter App-Zustand liegt im `localStorage` unter dem Schlüssel `smart_kochplaner_state_v1` (aktuelles Schema: `version: 4`, verwaltet in `src/services/storage.ts`).
    - Die App muss rein statisch über `npm run build` (`vite.config.ts` mit `base: './'`) z. B. auf GitHub Pages deploybar bleiben.
 2. **Datenschutz & Speicherhygiene:**
    - **Niemals** große Prospekt-PDF-Rohdateien im `localStorage` speichern – nur kompakte, normalisierte `OfferItem`-JSON-Objekte.
@@ -34,13 +34,13 @@ Diese Datei dokumentiert Architektur, Regeln, Konventionen und Qualitätstore f�
 | Bereich | Datei(en) | Verantwortung |
 | :--- | :--- | :--- |
 | Einstieg & State | `src/App.tsx`, `src/main.tsx` | Zentraler React-State, Theme (`system`/`light`/`dark`), Tab-Routing, SW-Registrierung |
-| Typen & Konstanten | `src/types/index.ts`, `src/constants/markets.ts` | Domänenmodell (`AppState` v3, `GeminiModelOption`), Märkte (`aldi_sued`, `lidl`, `kaufland`, `netto`), 7 Laufweg-Kategorien, Tags |
+| Typen & Konstanten | `src/types/index.ts`, `src/constants/markets.ts` | Domänenmodell (`AppState` v4 inkl. `PlannerConfig.cookingDates`/`shoppingDate`, `PlannedDay.date`, `ShoppingListState` Datumsfelder, `GeminiModelOption`), Märkte (`aldi_sued`, `lidl`, `kaufland`, `netto`), 7 Laufweg-Kategorien, Tags |
 | Demo-Daten | `src/data/demoData.ts` | 18 Stammgerichte, 3 Varianten, 4 Entdeckungen, dynamisch gültige Wochenangebote, 2 Reste, 3 Radar-Artikel |
-| Persistenz & Backup | `src/services/storage.ts` | `loadAppState`, `saveAppState`, Schema-Migration (v1/v2 -> v3 inkl. `availableGeminiModels`), `resetToDemoState`, `exportAppStateJson`, `importAppStateJson` |
-| Planungs- & Scoring-Logik | `src/services/scoring.ts` | 7-Tage-Sperre, linear abklingender Malus (`-60` -> `-30` -> `0`), Scoring, Reste-/Packungs-Synergien, 3-Wege-Preisvergleich, unscharfes Radar-Matching (`findRadarMatchesForOffers`) |
+| Persistenz & Backup | `src/services/storage.ts` | `loadAppState`, `saveAppState`, Schema-Migration (v1/v2/v3 -> v4 inkl. `availableGeminiModels` & Datumsfelder), `resetToDemoState`, `exportAppStateJson`, `importAppStateJson` |
+| Planungs- & Scoring-Logik | `src/services/scoring.ts` | Exakter Datumsabgleich (`validFrom <= Einkaufstag <= validTo`), 7-Tage-Sperre & linear abklingender Malus (`-60` -> `-30` -> `0`) exakt zum geplanten Kochdatum, Scoring, Reste-/Packungs-Synergien, 3-Wege-Preisvergleich, unscharfes Radar-Matching (`findRadarMatchesForOffers`) |
 | Google Gemini KI | `src/services/aiService.ts` | Dynamisches `fetchAvailableModels` (`v1beta/models`), Filterung (`generateContent`, ohne Spezialmodelle) & Flash/`latest`-Sortierung, `testConnection`, 404-Fehlererkennung (`GeminiApiError`, `isGeminiModelNotFoundError`), multimodales PDF-Parsing mit Structured Output, `pdf-lib`-Chunking (> 15 MB, Limit 60 MB), Rezept-KI (`variation` / `discovery`) mit Lernprofil |
 | Angebots-Normalisierung | `src/utils/offerNormalizer.ts` | Einheiten-Parsing (`kg`/`g`/`ml`/`L`/Stangen/Bund), kanonische Schlüssel, Kategorie-Mapping, Deduplizierung |
-| WhatsApp & Gruppierung | `src/services/whatsappFormatter.ts` | WhatsApp-Markdown-Format, `navigator.share` + `wa.me`-Fallback, Clipboard, Markt-/Laufweg-Gruppierung |
+| WhatsApp & Gruppierung | `src/services/whatsappFormatter.ts` | WhatsApp-Markdown-Format inkl. Einkaufs- & Kochdaten in der Überschrift, `navigator.share` + `wa.me`-Fallback, Clipboard, Markt-/Laufweg-Gruppierung |
 | Benachrichtigungen & Hardware | `src/services/notifications.ts`, `src/hooks/useWakeLock.ts` | Lokale Web Notifications für Radar-Treffer, Screen Wake Lock API |
 | UI-Komponenten | `src/components/**` | `Header`, `BottomNav`, `PortalModal`, `SettingsModal`, `ToastBanner`, `planner/*`, `shopping/*`, `recipes/*`, `radar/*`, `leftovers/*` |
 | PWA-Assets | `public/manifest.json`, `public/sw.js`, `public/icon.svg`, `index.html` | Installierbarkeit, Caching, Viewport-Fit, Theme-Color |
@@ -48,10 +48,13 @@ Diese Datei dokumentiert Architektur, Regeln, Konventionen und Qualitätstore f�
 ---
 
 ## 4. Domänen-Regeln (bei Änderungen bewahren)
-- **Rotationslogik (`getRotationStatus`):**
-  - `0–7` Tage seit `lastCookedDate`: hart gesperrt (`status: 'locked'`).
+- **Rotationslogik (`getRotationStatus`) – exakt zum jeweiligen Kochtag:**
+  - `0–7` Tage seit `lastCookedDate` bezogen auf das jeweilige geplante Kochdatum (`PlannedDay.date`): hart gesperrt (`status: 'locked'`).
   - Tag `8` bis `14`: linear von `-60 Pkt` auf `-30 Pkt` (5 Pkt/Tag).
   - Tag `15` bis `20`: linear von `-30 Pkt` auf `0 Pkt`; ab Tag `21`: `0 Pkt` (`status: 'ready'`).
+  - Beim Bestätigen eines Plans (`handleFinalizeShoppingList`) werden `lastCookedDate` und `cookingHistory` exakt auf die bestätigten Kalendertage gesetzt.
+- **Exakter Angebots-Datumsabgleich (`isOfferActiveOnDate` / `getActiveOffersByMarket`):**
+  - Ein Angebot gilt beim Essensplan erstellen, beim Tauschen und im Preisvergleich nur dann als verfügbar, wenn `validFrom <= Einkaufstag <= validTo`.
 - **Supermarkt-Rollen:**
   - Primär für Essensplan & 3-Wege-Preisvergleich: `aldi_sued`, `lidl`.
   - Sekundär für Schnäppchen-Radar & Markenartikel: `kaufland`, `netto` (alle 4 Märkte werden vom Radar geprüft).
@@ -68,7 +71,7 @@ Diese Datei dokumentiert Architektur, Regeln, Konventionen und Qualitätstore f�
 Vor jedem Commit müssen alle folgenden Prüfungen fehlerfrei durchlaufen:
 
 ```bash
-npm test         # Vitest Unit-Tests (aktuell 23 Tests in src/services/__tests__/)
+npm test         # Vitest Unit-Tests (aktuell 26 Tests in src/services/__tests__/)
 npm run lint     # Oxlint (0 Warnungen, 0 Fehler)
 npm run build    # tsc -b && vite build (prüft Typen & Bundle-Splitting)
 ```

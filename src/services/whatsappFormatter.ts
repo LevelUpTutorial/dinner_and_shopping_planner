@@ -5,7 +5,7 @@ import type {
   ShoppingListState,
   ShoppingSupermarketGroup,
 } from '../types'
-import { formatEuro } from '../utils/dateAndFormat'
+import { formatEuro, formatWeekdayDate, isValidIsoDate } from '../utils/dateAndFormat'
 
 const MARKET_ORDER: ShoppingSupermarketGroup[] = [
   'aldi_sued',
@@ -20,6 +20,28 @@ export interface FormatWhatsAppOptions {
   aisleOrder: AisleCategoryId[]
 }
 
+function buildWhatsAppHeader(shoppingList: ShoppingListState): string {
+  const validShoppingDate = isValidIsoDate(shoppingList.shoppingDate)
+    ? shoppingList.shoppingDate
+    : null
+  const validCookingDates = (shoppingList.cookingDates ?? []).filter((d) => isValidIsoDate(d))
+
+  const titlePart = validShoppingDate
+    ? `🛒 *Einkaufsliste für ${formatWeekdayDate(validShoppingDate, true)}*`
+    : '🛒 *Einkaufsliste*'
+
+  if (validCookingDates.length > 0) {
+    const formattedDays = validCookingDates.map((d) => formatWeekdayDate(d, false)).join(', ')
+    return `${titlePart} (Kochen: ${formattedDays})`
+  }
+
+  if (shoppingList.daysCount > 0) {
+    return `${titlePart} (${shoppingList.daysCount} ${shoppingList.daysCount === 1 ? 'Tag' : 'Tage'})`
+  }
+
+  return titlePart
+}
+
 export function formatShoppingListForWhatsApp(
   shoppingList: ShoppingListState,
   options: FormatWhatsAppOptions,
@@ -27,16 +49,13 @@ export function formatShoppingListForWhatsApp(
   const includeChecked = options.includeChecked ?? false
   const visibleItems = shoppingList.items.filter((item) => includeChecked || !item.checked)
 
-  const headerSuffix =
-    shoppingList.daysCount > 0
-      ? ` (${shoppingList.daysCount} ${shoppingList.daysCount === 1 ? 'Tag' : 'Tage'})`
-      : ''
+  const headerLine = buildWhatsAppHeader(shoppingList)
 
   if (visibleItems.length === 0) {
-    return `🛒 *Einkaufsliste*${headerSuffix}\n\nAlle Artikel sind bereits erledigt!`
+    return `${headerLine}\n\nAlle Artikel sind bereits erledigt!`
   }
 
-  const lines: string[] = [`🛒 *Einkaufsliste*${headerSuffix}`]
+  const lines: string[] = [headerLine]
 
   for (const market of MARKET_ORDER) {
     const marketItems = visibleItems.filter((item) => item.market === market)

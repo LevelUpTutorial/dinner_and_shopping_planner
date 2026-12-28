@@ -20,13 +20,14 @@ import {
 import { useState } from 'react'
 import { SUPERMARKETS } from '../../constants/markets'
 import type { PlannedDay, RatingValue, Recipe } from '../../types'
-import { formatAmount, formatEuro } from '../../utils/dateAndFormat'
+import { formatAmount, formatEuro, formatWeekdayDate } from '../../utils/dateAndFormat'
 
 interface Step3ProposalsProps {
   plan: PlannedDay[]
   recipes: Recipe[]
   savedRecipeIds: Set<string>
   servings: number
+  shoppingDate: string
   isGeminiActive: boolean
   isRegeneratingAll: boolean
   generatingDayIndex: number | null
@@ -49,6 +50,7 @@ export function Step3Proposals({
   recipes,
   savedRecipeIds,
   servings,
+  shoppingDate,
   isGeminiActive,
   isRegeneratingAll,
   generatingDayIndex,
@@ -87,7 +89,8 @@ export function Step3Proposals({
               {confirmedCount} von {plan.length} Tagen bestätigt
             </p>
             <p className="text-xs text-stone-500 tabular-nums dark:text-stone-400">
-              {servingsLabel} · ca. {formatEuro(totalEstimated)}
+              Einkauf: {formatWeekdayDate(shoppingDate, true)} · {servingsLabel} · ca.{' '}
+              {formatEuro(totalEstimated)}
               {totalSavings > 0 ? ` · Spart ca. ${formatEuro(totalSavings)}` : ''}
             </p>
           </div>
@@ -133,6 +136,9 @@ export function Step3Proposals({
           const recipe = recipes.find((r) => r.id === day.recipeId)
           if (!recipe) return null
 
+          const formattedDayDate = day.date
+            ? formatWeekdayDate(day.date, true)
+            : `Tag ${day.dayIndex + 1}`
           const isSpecial = recipe.kind === 'variation' || recipe.kind === 'discovery'
           const isSavedStaple = recipe.kind === 'staple' && savedRecipeIds.has(recipe.id)
           const showSaveToStapleBar =
@@ -155,7 +161,7 @@ export function Step3Proposals({
               {isGeneratingThisDay && (
                 <div className="mb-2.5 flex items-center gap-2 rounded-xl bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 dark:bg-sky-950/60 dark:text-sky-200">
                   <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                  <span>Gemini erstellt einen neuen Vorschlag für Tag {day.dayIndex + 1}…</span>
+                  <span>Gemini erstellt einen neuen Vorschlag für {formattedDayDate}…</span>
                 </div>
               )}
 
@@ -163,13 +169,13 @@ export function Step3Proposals({
               <div className="flex items-start justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
-                    className={`rounded-lg px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
+                    className={`rounded-lg px-2 py-0.5 text-[11px] font-bold tracking-wide tabular-nums ${
                       day.confirmed
                         ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                        : 'bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-300'
+                        : 'bg-stone-100 text-stone-800 dark:bg-stone-800 dark:text-stone-200'
                     }`}
                   >
-                    Tag {day.dayIndex + 1}
+                    {formattedDayDate}
                   </span>
 
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-stone-500 dark:text-stone-400">

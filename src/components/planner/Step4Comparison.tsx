@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { SUPERMARKETS } from '../../constants/markets'
 import type { MarketComparisonOption, RadarMatch } from '../../types'
-import { formatAmount, formatEuro } from '../../utils/dateAndFormat'
+import { formatAmount, formatEuro, formatWeekdayDate } from '../../utils/dateAndFormat'
 
 interface Step4ComparisonProps {
   aldiOnly: MarketComparisonOption
@@ -18,6 +18,8 @@ interface Step4ComparisonProps {
   combined: MarketComparisonOption
   savingsVsAldi: number
   savingsVsLidl: number
+  shoppingDate: string
+  cookingDates: string[]
   radarMatches: RadarMatch[]
   selectedRadarOfferIds: string[]
   onToggleRadarOffer: (offerId: string) => void
@@ -31,6 +33,8 @@ export function Step4Comparison({
   combined,
   savingsVsAldi,
   savingsVsLidl,
+  shoppingDate,
+  cookingDates,
   radarMatches,
   selectedRadarOfferIds,
   onToggleRadarOffer,
@@ -96,6 +100,12 @@ export function Step4Comparison({
             Supermarkt-Preisvergleich
           </h2>
         </div>
+        <p className="mt-1 text-xs font-semibold text-emerald-800 tabular-nums dark:text-emerald-300">
+          Einkauf: {formatWeekdayDate(shoppingDate, true)}
+          {cookingDates.length > 0
+            ? ` · Kochen: ${cookingDates.map((d) => formatWeekdayDate(d, false)).join(', ')}`
+            : ''}
+        </p>
         <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
           Tippe auf deine Wunsch-Variante, um die fertige Einkaufsliste zu erstellen und die Gerichte in der Historie zu speichern.
         </p>

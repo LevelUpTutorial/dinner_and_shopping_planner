@@ -13,6 +13,8 @@ import {
   findRadarMatches,
   generateMealPlan,
   getActiveOffersByMarket,
+  resolveCookingDates,
+  resolveShoppingDate,
   suggestReplacementForDay,
 } from '../../services/scoring'
 import type {
@@ -26,6 +28,7 @@ import type {
   Recipe,
   SupermarketId,
 } from '../../types'
+import { addDaysIso, formatWeekdayDate, toIsoDate } from '../../utils/dateAndFormat'
 import { PlannerStepper, type PlannerStep } from './PlannerStepper'
 import { Step1Flyers } from './Step1Flyers'
 import { Step2Config } from './Step2Config'
@@ -115,9 +118,18 @@ export function PlannerTab({
     [state.recipes],
   )
 
+  const cookingDates = useMemo(
+    () => resolveCookingDates(state.plannerConfig),
+    [state.plannerConfig],
+  )
+  const shoppingDateIso = useMemo(
+    () => resolveShoppingDate(state.plannerConfig),
+    [state.plannerConfig],
+  )
+
   const activePrimaryOffers = useMemo(
-    () => getActiveOffersByMarket(state.flyers, PRIMARY_MARKETS),
-    [state.flyers],
+    () => getActiveOffersByMarket(state.flyers, PRIMARY_MARKETS, shoppingDateIso),
+    [state.flyers, shoppingDateIso],
   )
 
   const allConfirmed =
@@ -202,17 +214,24 @@ export function PlannerTab({
           createdAiDrafts.push(aiRecipe)
           usedNames.push(aiRecipe.name)
 
+          const slotDate =
+            nextPlan[slot.dayIndex]?.date ??
+            cookingDates[slot.dayIndex] ??
+            addDaysIso(toIsoDate(), slot.dayIndex)
+
           const evaluated = evaluateRecipeForPlan(aiRecipe, {
             servings: state.plannerConfig.servings,
             activePrimaryOffers,
             availableLeftovers: state.leftovers,
             preferences: state.preferences,
             openPackagePool: {},
-            dayLabel: `Tag ${slot.dayIndex + 1}`,
+            dayLabel: formatWeekdayDate(slotDate, true),
+            todayIso: slotDate,
           })
 
           nextPlan[slot.dayIndex] = {
             dayIndex: slot.dayIndex,
+            date: slotDate,
             recipeId: aiRecipe.id,
             confirmed: false,
             score: evaluated.score,
@@ -289,17 +308,23 @@ export function PlannerTab({
 
       onUpsertAiDraft(aiRecipe)
 
+      const existingDay = state.currentPlan.find((d) => d.dayIndex === dayIndex)
+      const dayDate =
+        existingDay?.date ?? cookingDates[dayIndex] ?? addDaysIso(toIsoDate(), dayIndex)
+
       const evaluated = evaluateRecipeForPlan(aiRecipe, {
         servings: state.plannerConfig.servings,
         activePrimaryOffers,
         availableLeftovers: state.leftovers,
         preferences: state.preferences,
         openPackagePool: {},
-        dayLabel: `Tag ${dayIndex + 1}`,
+        dayLabel: formatWeekdayDate(dayDate, true),
+        todayIso: dayDate,
       })
 
       const newDay: PlannedDay = {
         dayIndex,
+        date: dayDate,
         recipeId: aiRecipe.id,
         confirmed: false,
         score: evaluated.score,
@@ -446,7 +471,10 @@ export function PlannerTab({
     if (!alt) return
     onSetCurrentPlan(state.currentPlan.map((d) => (d.dayIndex === dayIndex ? alt.day : d)))
     setPendingAlternativeByDay((prev) => ({ ...prev, [dayIndex]: undefined }))
-    onToast(`„${alt.recipeName}“ für Tag ${dayIndex + 1} übernommen.`, 'success')
+    const dayLabel = alt.day.date
+      ? formatWeekdayDate(alt.day.date, true)
+      : `Tag ${dayIndex + 1}`
+    onToast(`„${alt.recipeName}“ für ${dayLabel} übernommen.`, 'success')
   }
 
   const comparisons = useMemo(() => {
@@ -457,6 +485,7 @@ export function PlannerTab({
       servings: state.plannerConfig.servings,
       leftovers: state.leftovers,
       flyers: state.flyers,
+      shoppingDateIso,
     })
   }, [
     state.currentPlan,
@@ -464,11 +493,12 @@ export function PlannerTab({
     state.plannerConfig.servings,
     state.leftovers,
     state.flyers,
+    shoppingDateIso,
   ])
 
   const radarMatches = useMemo(
-    () => findRadarMatches(state.radarItems, state.flyers),
-    [state.radarItems, state.flyers],
+    () => findRadarMatches(state.radarItems, state.flyers, shoppingDateIso),
+    [state.radarItems, state.flyers, shoppingDateIso],
   )
 
   const handleToggleRadarOffer = (offerId: string) => {
@@ -553,6 +583,7 @@ export function PlannerTab({
       {step === 2 && (
         <Step2Config
           config={state.plannerConfig}
+          flyers={state.flyers}
           recipes={state.recipes}
           leftovers={state.leftovers}
           activeOfferCount={activePrimaryOffers.length}
@@ -570,6 +601,7 @@ export function PlannerTab({
           recipes={combinedRecipes}
           savedRecipeIds={savedRecipeIds}
           servings={state.plannerConfig.servings}
+          shoppingDate={shoppingDateIso}
           isGeminiActive={isGeminiActive}
           isRegeneratingAll={isGeneratingPlan}
           generatingDayIndex={generatingDayIndex}
@@ -597,6 +629,8 @@ export function PlannerTab({
           combined={comparisons.combined}
           savingsVsAldi={comparisons.savingsVsAldi}
           savingsVsLidl={comparisons.savingsVsLidl}
+          shoppingDate={shoppingDateIso}
+          cookingDates={state.currentPlan.map((d) => d.date).filter(Boolean)}
           radarMatches={radarMatches}
           selectedRadarOfferIds={selectedRadarOfferIds}
           onToggleRadarOffer={handleToggleRadarOffer}

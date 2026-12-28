@@ -22,11 +22,17 @@ import type {
   SupermarketId,
 } from '../types'
 import {
+  addDaysIso,
   createId,
   daysBetweenIso,
   formatAmount,
-  isFlyerActive,
+  formatWeekdayDate,
+  getDefaultCookingDates,
+  getDefaultShoppingDate,
+  isDateWithinRange,
+  isValidIsoDate,
   normalizeKey,
+  sortUniqueIsoDates,
   toIsoDate,
 } from '../utils/dateAndFormat'
 
@@ -97,23 +103,67 @@ export function getRotationStatus(
   }
 }
 
+export interface ActiveFlyerSummary {
+  market: SupermarketId
+  validFrom: string | null
+  validUntil: string | null
+  activeOfferCount: number
+}
+
+export function isOfferActiveOnDate(
+  offer: OfferItem,
+  targetIso: string = toIsoDate(),
+  fallbackFlyer?: Pick<MarketFlyerState, 'validFrom' | 'validUntil'>,
+): boolean {
+  const from = offer.validFrom || fallbackFlyer?.validFrom
+  const to = offer.validTo ?? offer.validUntil ?? fallbackFlyer?.validUntil
+  return isDateWithinRange(targetIso, from, to)
+}
+
 export function getActiveOffersByMarket(
   flyers: Record<SupermarketId, MarketFlyerState>,
   markets: SupermarketId[] = ['aldi_sued', 'lidl', 'kaufland', 'netto'],
-  todayIso: string = toIsoDate(),
+  referenceDateIso: string = toIsoDate(),
 ): OfferItem[] {
   const result: OfferItem[] = []
   for (const market of markets) {
     const flyer = flyers[market]
     if (!flyer || flyer.offers.length === 0) continue
-    if (!isFlyerActive(flyer.validUntil, todayIso)) continue
     for (const offer of flyer.offers) {
-      if (isFlyerActive(offer.validUntil, todayIso)) {
+      if (isOfferActiveOnDate(offer, referenceDateIso, flyer)) {
         result.push(offer)
       }
     }
   }
   return result
+}
+
+export function getActiveFlyerSummariesForDate(
+  flyers: Record<SupermarketId, MarketFlyerState>,
+  markets: SupermarketId[] = PRIMARY_MARKETS,
+  referenceDateIso: string = toIsoDate(),
+): ActiveFlyerSummary[] {
+  const summaries: ActiveFlyerSummary[] = []
+  for (const market of markets) {
+    const flyer = flyers[market]
+    if (!flyer || flyer.offers.length === 0) continue
+    const matchingOffers = flyer.offers.filter((offer) =>
+      isOfferActiveOnDate(offer, referenceDateIso, flyer),
+    )
+    if (matchingOffers.length === 0) continue
+
+    const validFrom = flyer.validFrom ?? matchingOffers[0]?.validFrom ?? null
+    const validUntil =
+      flyer.validUntil ?? matchingOffers[0]?.validTo ?? matchingOffers[0]?.validUntil ?? null
+
+    summaries.push({
+      market,
+      validFrom,
+      validUntil,
+      activeOfferCount: matchingOffers.length,
+    })
+  }
+  return summaries
 }
 
 function findBestOfferForIngredient(
@@ -358,6 +408,24 @@ function mergePackagePools(
   return next
 }
 
+export function resolveCookingDates(
+  config: Pick<PlannerConfig, 'days' | 'cookingDates'>,
+  fallbackStartIso: string = toIsoDate(),
+): string[] {
+  const valid = sortUniqueIsoDates(config.cookingDates ?? [])
+  if (valid.length > 0) return valid
+  return getDefaultCookingDates(config.days, fallbackStartIso)
+}
+
+export function resolveShoppingDate(
+  config: Pick<PlannerConfig, 'days' | 'cookingDates' | 'shoppingDate'>,
+  todayIso: string = toIsoDate(),
+): string {
+  if (isValidIsoDate(config.shoppingDate)) return config.shoppingDate
+  const cookingDates = resolveCookingDates(config, todayIso)
+  return getDefaultShoppingDate(cookingDates, todayIso)
+}
+
 export function generateMealPlan(params: {
   recipes: Recipe[]
   flyers: Record<SupermarketId, MarketFlyerState>
@@ -368,36 +436,30 @@ export function generateMealPlan(params: {
   todayIso?: string
 }): PlannedDay[] {
   const todayIso = params.todayIso ?? toIsoDate()
-  const activePrimaryOffers = getActiveOffersByMarket(params.flyers, PRIMARY_MARKETS, todayIso)
+  const cookingDates = resolveCookingDates(params.config, todayIso)
+  const shoppingDateIso = resolveShoppingDate(params.config, todayIso)
+  const totalDays = cookingDates.length
 
-  // Filtern nach Konfiguration + 7-Tage-Sperre
-  const candidates = params.recipes.filter((recipe) => {
-    if (!matchesPlannerFilters(recipe, params.config)) return false
-    const rot = getRotationStatus(recipe.lastCookedDate, todayIso)
-    return rot.status !== 'locked'
-  })
+  if (totalDays === 0) return []
 
-  // Fallback: Falls Filter zu streng für die gewünschte Tageszahl sind, Tag-Filter lockern (Vegetarisch bleibt respektiert)
-  const workingPool =
-    candidates.length >= params.config.days
-      ? candidates
-      : params.recipes.filter((recipe) => {
-          if (params.config.vegetarianOnly && !recipe.isVegetarian) return false
-          return getRotationStatus(recipe.lastCookedDate, todayIso).status !== 'locked'
-        })
+  const activePrimaryOffers = getActiveOffersByMarket(
+    params.flyers,
+    PRIMARY_MARKETS,
+    shoppingDateIso,
+  )
 
   const maxDiscoverySlots =
-    params.config.days <= 1
+    totalDays <= 1
       ? 0
-      : Math.min(params.discoverySlotsPerPlan, Math.max(0, params.config.days - 1))
+      : Math.min(params.discoverySlotsPerPlan, Math.max(0, totalDays - 1))
 
   // Welche Tages-Indices sind für eine Variation/Entdeckung vorgesehen? (z. B. letzter Tag oder Tag 3)
   const discoveryDayIndices = new Set<number>()
-  if (maxDiscoverySlots >= 1 && params.config.days >= 2) {
-    discoveryDayIndices.add(params.config.days >= 3 ? 2 : params.config.days - 1)
+  if (maxDiscoverySlots >= 1 && totalDays >= 2) {
+    discoveryDayIndices.add(totalDays >= 3 ? 2 : totalDays - 1)
   }
-  if (maxDiscoverySlots >= 2 && params.config.days >= 4) {
-    discoveryDayIndices.add(params.config.days - 1)
+  if (maxDiscoverySlots >= 2 && totalDays >= 4) {
+    discoveryDayIndices.add(totalDays - 1)
   }
 
   const chosenIds = new Set<string>()
@@ -405,9 +467,28 @@ export function generateMealPlan(params: {
   let remainingLeftovers = params.leftovers.map((l) => ({ ...l }))
   let openPackagePool: Record<string, PackagePoolEntry> = {}
 
-  for (let dayIndex = 0; dayIndex < params.config.days; dayIndex++) {
+  for (let dayIndex = 0; dayIndex < totalDays; dayIndex++) {
+    const cookDateIso = cookingDates[dayIndex]
+    const dayLabel = formatWeekdayDate(cookDateIso, true)
     const wantDiscovery = discoveryDayIndices.has(dayIndex)
-    const available = workingPool.filter((r) => !chosenIds.has(r.id))
+
+    // Exakte Rotationsprüfung gegen das geplante Kochdatum dieses Tages
+    const strictCandidates = params.recipes.filter((recipe) => {
+      if (chosenIds.has(recipe.id)) return false
+      if (!matchesPlannerFilters(recipe, params.config)) return false
+      return getRotationStatus(recipe.lastCookedDate, cookDateIso).status !== 'locked'
+    })
+
+    // Fallback: Falls Tag-Filter zu streng sind, Tag-Filter lockern (Vegetarisch + 7-Tage-Sperre am Kochtag bleiben respektiert)
+    const available =
+      strictCandidates.length > 0
+        ? strictCandidates
+        : params.recipes.filter((recipe) => {
+            if (chosenIds.has(recipe.id)) return false
+            if (params.config.vegetarianOnly && !recipe.isVegetarian) return false
+            return getRotationStatus(recipe.lastCookedDate, cookDateIso).status !== 'locked'
+          })
+
     if (available.length === 0) break
 
     const preferredSubset = wantDiscovery
@@ -424,8 +505,8 @@ export function generateMealPlan(params: {
           availableLeftovers: remainingLeftovers,
           preferences: params.preferences,
           openPackagePool,
-          dayLabel: `Tag ${dayIndex + 1}`,
-          todayIso,
+          dayLabel,
+          todayIso: cookDateIso,
         }),
       )
       .sort((a, b) => {
@@ -438,6 +519,7 @@ export function generateMealPlan(params: {
 
     plan.push({
       dayIndex,
+      date: cookDateIso,
       recipeId: winner.recipe.id,
       confirmed: false,
       score: winner.score,
@@ -472,7 +554,20 @@ export function suggestReplacementForDay(params: {
   todayIso?: string
 }): PlannedDay | null {
   const todayIso = params.todayIso ?? toIsoDate()
-  const activePrimaryOffers = getActiveOffersByMarket(params.flyers, PRIMARY_MARKETS, todayIso)
+  const cookingDates = resolveCookingDates(params.config, todayIso)
+  const shoppingDateIso = resolveShoppingDate(params.config, todayIso)
+  const activePrimaryOffers = getActiveOffersByMarket(
+    params.flyers,
+    PRIMARY_MARKETS,
+    shoppingDateIso,
+  )
+
+  const targetDay = params.currentPlan.find((d) => d.dayIndex === params.dayIndex)
+  const targetCookDate =
+    (targetDay && isValidIsoDate(targetDay.date) ? targetDay.date : null) ??
+    cookingDates[params.dayIndex] ??
+    addDaysIso(todayIso, params.dayIndex)
+
   const excluded = new Set(params.excludedRecipeIds)
   for (const day of params.currentPlan) {
     if (day.dayIndex !== params.dayIndex) {
@@ -488,14 +583,17 @@ export function suggestReplacementForDay(params: {
     if (day.dayIndex === params.dayIndex) continue
     const rec = params.recipes.find((r) => r.id === day.recipeId)
     if (!rec) continue
+    const otherDate = isValidIsoDate(day.date)
+      ? day.date
+      : (cookingDates[day.dayIndex] ?? addDaysIso(todayIso, day.dayIndex))
     const ev = evaluateRecipeForPlan(rec, {
       servings: params.config.servings,
       activePrimaryOffers,
       availableLeftovers: remainingLeftovers,
       preferences: params.preferences,
       openPackagePool,
-      dayLabel: `Tag ${day.dayIndex + 1}`,
-      todayIso,
+      dayLabel: formatWeekdayDate(otherDate, true),
+      todayIso: otherDate,
     })
     remainingLeftovers = consumeLeftoversForSelection(remainingLeftovers, ev.matchedLeftovers)
     openPackagePool = mergePackagePools(openPackagePool, rec, params.config.servings, ev.newOpenPackages)
@@ -504,14 +602,14 @@ export function suggestReplacementForDay(params: {
   let candidates = params.recipes.filter((recipe) => {
     if (excluded.has(recipe.id)) return false
     if (!matchesPlannerFilters(recipe, params.config)) return false
-    return getRotationStatus(recipe.lastCookedDate, todayIso).status !== 'locked'
+    return getRotationStatus(recipe.lastCookedDate, targetCookDate).status !== 'locked'
   })
 
   if (candidates.length === 0) {
     candidates = params.recipes.filter((recipe) => {
       if (excluded.has(recipe.id)) return false
       if (params.config.vegetarianOnly && !recipe.isVegetarian) return false
-      return getRotationStatus(recipe.lastCookedDate, todayIso).status !== 'locked'
+      return getRotationStatus(recipe.lastCookedDate, targetCookDate).status !== 'locked'
     })
   }
 
@@ -525,8 +623,8 @@ export function suggestReplacementForDay(params: {
         availableLeftovers: remainingLeftovers,
         preferences: params.preferences,
         openPackagePool,
-        dayLabel: `Tag ${params.dayIndex + 1}`,
-        todayIso,
+        dayLabel: formatWeekdayDate(targetCookDate, true),
+        todayIso: targetCookDate,
       }),
     )
     .sort((a, b) => b.score.total - a.score.total)
@@ -534,6 +632,7 @@ export function suggestReplacementForDay(params: {
   const best = evaluated[0]
   return {
     dayIndex: params.dayIndex,
+    date: targetCookDate,
     recipeId: best.recipe.id,
     confirmed: false,
     score: best.score,
@@ -806,6 +905,7 @@ export function buildMarketComparisons(params: {
   servings: number
   leftovers: LeftoverItem[]
   flyers: Record<SupermarketId, MarketFlyerState>
+  shoppingDateIso?: string
   todayIso?: string
 }): {
   aldiOnly: MarketComparisonOption
@@ -814,7 +914,7 @@ export function buildMarketComparisons(params: {
   savingsVsAldi: number
   savingsVsLidl: number
 } {
-  const todayIso = params.todayIso ?? toIsoDate()
+  const referenceDateIso = params.shoppingDateIso ?? params.todayIso ?? toIsoDate()
   const aggregated = aggregatePlanIngredients(params.plan, params.recipes, params.servings)
 
   const aldiOnly = buildShoppingOption({
@@ -824,7 +924,7 @@ export function buildMarketComparisons(params: {
     aggregated,
     leftovers: params.leftovers,
     flyers: params.flyers,
-    todayIso,
+    todayIso: referenceDateIso,
   })
 
   const lidlOnly = buildShoppingOption({
@@ -834,7 +934,7 @@ export function buildMarketComparisons(params: {
     aggregated,
     leftovers: params.leftovers,
     flyers: params.flyers,
-    todayIso,
+    todayIso: referenceDateIso,
   })
 
   const combined = buildShoppingOption({
@@ -844,7 +944,7 @@ export function buildMarketComparisons(params: {
     aggregated,
     leftovers: params.leftovers,
     flyers: params.flyers,
-    todayIso,
+    todayIso: referenceDateIso,
   })
 
   return {

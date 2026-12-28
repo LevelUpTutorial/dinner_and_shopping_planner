@@ -1,4 +1,5 @@
 import {
+  CalendarDays,
   Check,
   ChevronDown,
   ChevronUp,
@@ -30,7 +31,13 @@ import type {
   ShoppingListState,
   ShoppingSupermarketGroup,
 } from '../../types'
-import { createId, formatEuro, normalizeKey } from '../../utils/dateAndFormat'
+import {
+  createId,
+  formatEuro,
+  formatWeekdayDate,
+  isValidIsoDate,
+  normalizeKey,
+} from '../../utils/dateAndFormat'
 
 interface ShoppingTabProps {
   shoppingList: ShoppingListState
@@ -157,7 +164,7 @@ export function ShoppingTab({
       {/* WhatsApp-Export & Wake-Lock Kopfbereich */}
       <div className="space-y-2.5 rounded-2xl border border-stone-200/90 bg-white p-3.5 shadow-2xs dark:border-stone-800 dark:bg-[#1a1f1c]">
         <div className="flex items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <p className="text-sm font-bold text-stone-900 dark:text-stone-100">
               {openItems.length} offene {openItems.length === 1 ? 'Artikel' : 'Artikel'}
               {shoppingList.daysCount > 0 ? ` · ${shoppingList.daysCount} Tage` : ''}
@@ -172,7 +179,7 @@ export function ShoppingTab({
             id="btn-toggle-wakelock"
             type="button"
             onClick={() => void handleToggleWakeLock()}
-            className={`flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-all active:scale-95 ${
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-all active:scale-95 ${
               wakeLock.isActive
                 ? 'border-emerald-600 bg-emerald-600 text-white'
                 : 'border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100 dark:border-stone-700 dark:bg-stone-900/60 dark:text-stone-200'
@@ -182,6 +189,35 @@ export function ShoppingTab({
             <span>{wakeLock.isActive ? 'Wach aktiv' : 'Wach halten'}</span>
           </button>
         </div>
+
+        {(isValidIsoDate(shoppingList.shoppingDate) ||
+          (shoppingList.cookingDates && shoppingList.cookingDates.length > 0)) && (
+          <div
+            id="shopping-list-dates"
+            className="flex items-start gap-2 rounded-xl bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-200"
+          >
+            <CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+            <p className="leading-snug tabular-nums">
+              {isValidIsoDate(shoppingList.shoppingDate) && (
+                <span className="font-bold">
+                  Einkauf: {formatWeekdayDate(shoppingList.shoppingDate, true)}
+                </span>
+              )}
+              {isValidIsoDate(shoppingList.shoppingDate) &&
+                shoppingList.cookingDates &&
+                shoppingList.cookingDates.length > 0 && <span> · </span>}
+              {shoppingList.cookingDates && shoppingList.cookingDates.length > 0 && (
+                <span>
+                  Kochen:{' '}
+                  {shoppingList.cookingDates
+                    .filter((d) => isValidIsoDate(d))
+                    .map((d) => formatWeekdayDate(d, false))
+                    .join(', ')}
+                </span>
+              )}
+            </p>
+          </div>
+        )}
 
         {/* Prominente WhatsApp-Buttons */}
         <div className="grid grid-cols-2 gap-2">

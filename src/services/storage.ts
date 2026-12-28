@@ -1,10 +1,24 @@
 import { DEFAULT_AISLE_ORDER } from '../constants/markets'
 import { createDemoAppState } from '../data/demoData'
-import type { AppState, GeminiModelId, GeminiModelOption, SupermarketId } from '../types'
-import { toIsoDate } from '../utils/dateAndFormat'
+import type {
+  AppState,
+  GeminiModelId,
+  GeminiModelOption,
+  PlannedDay,
+  PlannerConfig,
+  SupermarketId,
+} from '../types'
+import {
+  addDaysIso,
+  getDefaultCookingDates,
+  getDefaultShoppingDate,
+  isValidIsoDate,
+  sortUniqueIsoDates,
+  toIsoDate,
+} from '../utils/dateAndFormat'
 
 const STORAGE_KEY = 'smart_kochplaner_state_v1'
-const CURRENT_VERSION = 3
+const CURRENT_VERSION = 4
 const DEFAULT_FALLBACK_MODEL: GeminiModelId = 'gemini-flash-latest'
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -41,7 +55,8 @@ function sanitizeAvailableModels(raw: unknown): GeminiModelOption[] {
 }
 
 function hydrateState(raw: unknown, preserveApiKey?: string): AppState {
-  const fallback = createDemoAppState(toIsoDate())
+  const todayIso = toIsoDate()
+  const fallback = createDemoAppState(todayIso)
   if (!isObject(raw)) return fallback
 
   const parsed = raw as Partial<AppState> & {
@@ -79,6 +94,66 @@ function hydrateState(raw: unknown, preserveApiKey?: string): AppState {
       ? parsed.settings.geminiModelsUpdatedAt.trim()
       : null
 
+  const hydratedPlannerConfig: PlannerConfig = (() => {
+    if (!parsed.plannerConfig || !isObject(parsed.plannerConfig)) {
+      return fallback.plannerConfig
+    }
+    const rawDays = Math.min(14, Math.max(1, Number(parsed.plannerConfig.days) || 4))
+    const incomingDates = Array.isArray(parsed.plannerConfig.cookingDates)
+      ? sortUniqueIsoDates(parsed.plannerConfig.cookingDates)
+      : []
+    const cookingDates =
+      incomingDates.length > 0 ? incomingDates : getDefaultCookingDates(rawDays, todayIso)
+    const shoppingDate = isValidIsoDate(parsed.plannerConfig.shoppingDate)
+      ? parsed.plannerConfig.shoppingDate
+      : getDefaultShoppingDate(cookingDates, todayIso)
+
+    return {
+      days: cookingDates.length,
+      cookingDates,
+      shoppingDate,
+      servings: Math.min(10, Math.max(1, Number(parsed.plannerConfig.servings) || 3)),
+      vegetarianOnly:
+        typeof parsed.plannerConfig.vegetarianOnly === 'boolean'
+          ? parsed.plannerConfig.vegetarianOnly
+          : true,
+      selectedTags: Array.isArray(parsed.plannerConfig.selectedTags)
+        ? parsed.plannerConfig.selectedTags
+        : [],
+    }
+  })()
+
+  const hydratedCurrentPlan: PlannedDay[] = Array.isArray(parsed.currentPlan)
+    ? parsed.currentPlan.map((day, idx) => {
+        const dayIndex = typeof day.dayIndex === 'number' ? day.dayIndex : idx
+        const date = isValidIsoDate(day.date)
+          ? day.date
+          : (hydratedPlannerConfig.cookingDates[dayIndex] ?? addDaysIso(todayIso, dayIndex))
+        return {
+          ...day,
+          dayIndex,
+          date,
+        }
+      })
+    : []
+
+  const hydratedShoppingList = parsed.shoppingList
+    ? {
+        ...fallback.shoppingList,
+        ...parsed.shoppingList,
+        shoppingDate: isValidIsoDate(parsed.shoppingList.shoppingDate)
+          ? parsed.shoppingList.shoppingDate
+          : null,
+        cookingDates: Array.isArray(parsed.shoppingList.cookingDates)
+          ? sortUniqueIsoDates(parsed.shoppingList.cookingDates)
+          : [],
+        items: Array.isArray(parsed.shoppingList.items) ? parsed.shoppingList.items : [],
+        plannedRecipeIds: Array.isArray(parsed.shoppingList.plannedRecipeIds)
+          ? parsed.shoppingList.plannedRecipeIds
+          : [],
+      }
+    : fallback.shoppingList
+
   return {
     version: CURRENT_VERSION,
     recipes:
@@ -98,30 +173,9 @@ function hydrateState(raw: unknown, preserveApiKey?: string): AppState {
     cookingHistory: Array.isArray(parsed.cookingHistory)
       ? parsed.cookingHistory
       : fallback.cookingHistory,
-    plannerConfig: parsed.plannerConfig
-      ? {
-          days: Math.min(7, Math.max(1, Number(parsed.plannerConfig.days) || 4)),
-          servings: Math.min(10, Math.max(1, Number(parsed.plannerConfig.servings) || 3)),
-          vegetarianOnly:
-            typeof parsed.plannerConfig.vegetarianOnly === 'boolean'
-              ? parsed.plannerConfig.vegetarianOnly
-              : true,
-          selectedTags: Array.isArray(parsed.plannerConfig.selectedTags)
-            ? parsed.plannerConfig.selectedTags
-            : [],
-        }
-      : fallback.plannerConfig,
-    currentPlan: Array.isArray(parsed.currentPlan) ? parsed.currentPlan : [],
-    shoppingList: parsed.shoppingList
-      ? {
-          ...fallback.shoppingList,
-          ...parsed.shoppingList,
-          items: Array.isArray(parsed.shoppingList.items) ? parsed.shoppingList.items : [],
-          plannedRecipeIds: Array.isArray(parsed.shoppingList.plannedRecipeIds)
-            ? parsed.shoppingList.plannedRecipeIds
-            : [],
-        }
-      : fallback.shoppingList,
+    plannerConfig: hydratedPlannerConfig,
+    currentPlan: hydratedCurrentPlan,
+    shoppingList: hydratedShoppingList,
     settings: {
       theme: parsed.settings?.theme ?? 'system',
       discoverySlotsPerPlan:

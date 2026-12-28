@@ -10,7 +10,12 @@ import type {
   RecipeIngredient,
   SupermarketId,
 } from '../types'
-import { addDaysIso, toIsoDate } from '../utils/dateAndFormat'
+import {
+  addDaysIso,
+  getDefaultCookingDates,
+  getDefaultShoppingDate,
+  toIsoDate,
+} from '../utils/dateAndFormat'
 
 function ing(
   name: string,
@@ -1171,8 +1176,11 @@ export function createDemoAppState(todayIso: string = toIsoDate()): AppState {
     },
   ]
 
+  const defaultCookingDates = getDefaultCookingDates(4, todayIso)
+  const defaultShoppingDate = getDefaultShoppingDate(defaultCookingDates, todayIso)
+
   return {
-    version: 2,
+    version: 4,
     recipes,
     aiDraftRecipes: [],
     flyers: createDemoFlyers(todayIso),
@@ -1191,7 +1199,9 @@ export function createDemoAppState(todayIso: string = toIsoDate()): AppState {
     },
     cookingHistory,
     plannerConfig: {
-      days: 4,
+      days: defaultCookingDates.length,
+      cookingDates: defaultCookingDates,
+      shoppingDate: defaultShoppingDate,
       servings: 3,
       vegetarianOnly: true,
       selectedTags: [],
@@ -1201,6 +1211,8 @@ export function createDemoAppState(todayIso: string = toIsoDate()): AppState {
       id: 'shop_demo_init',
       createdAt: todayIso,
       daysCount: 0,
+      shoppingDate: null,
+      cookingDates: [],
       servings: 3,
       strategy: 'manual',
       items: [],

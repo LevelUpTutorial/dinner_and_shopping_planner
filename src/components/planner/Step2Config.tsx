@@ -1,21 +1,50 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarDays,
+  CheckCircle2,
   Leaf,
   Loader2,
   Minus,
   PackageOpen,
   Plus,
+  ShoppingBag,
   Sparkles,
   Tag,
+  Upload,
   Users,
 } from 'lucide-react'
-import { QUICK_FILTER_TAGS } from '../../constants/markets'
-import { getRotationStatus } from '../../services/scoring'
-import type { LeftoverItem, PlannerConfig, Recipe } from '../../types'
+import { useMemo } from 'react'
+import { PRIMARY_MARKETS, QUICK_FILTER_TAGS, SUPERMARKETS } from '../../constants/markets'
+import {
+  getActiveFlyerSummariesForDate,
+  getRotationStatus,
+  resolveShoppingDate,
+} from '../../services/scoring'
+import type {
+  LeftoverItem,
+  MarketFlyerState,
+  PlannerConfig,
+  Recipe,
+  SupermarketId,
+} from '../../types'
+import {
+  addDaysIso,
+  daysBetweenIso,
+  formatDateRangeShort,
+  formatDayMonth,
+  formatWeekdayDate,
+  getDefaultCookingDates,
+  getDefaultShoppingDate,
+  getGermanWeekdayShort,
+  isValidIsoDate,
+  sortUniqueIsoDates,
+  toIsoDate,
+} from '../../utils/dateAndFormat'
 
 interface Step2ConfigProps {
   config: PlannerConfig
+  flyers: Record<SupermarketId, MarketFlyerState>
   recipes: Recipe[]
   leftovers: LeftoverItem[]
   activeOfferCount: number
@@ -26,10 +55,11 @@ interface Step2ConfigProps {
   onGeneratePlan: () => void
 }
 
-const DAY_OPTIONS = [1, 2, 3, 4, 5, 6, 7]
+const CALENDAR_HORIZON_DAYS = 14
 
 export function Step2Config({
   config,
+  flyers,
   recipes,
   leftovers,
   activeOfferCount,
@@ -39,6 +69,80 @@ export function Step2Config({
   onBack,
   onGeneratePlan,
 }: Step2ConfigProps) {
+  const todayIso = toIsoDate()
+  const tomorrowIso = addDaysIso(todayIso, 1)
+
+  const calendarDays = useMemo(
+    () => Array.from({ length: CALENDAR_HORIZON_DAYS }, (_, idx) => addDaysIso(todayIso, idx)),
+    [todayIso],
+  )
+
+  const selectedDates = useMemo(
+    () => sortUniqueIsoDates(config.cookingDates ?? []),
+    [config.cookingDates],
+  )
+  const selectedSet = useMemo(() => new Set(selectedDates), [selectedDates])
+
+  const shoppingDate = resolveShoppingDate(config, todayIso)
+  const recommendedShoppingDate = getDefaultShoppingDate(selectedDates, todayIso)
+
+  const activeFlyerSummaries = useMemo(
+    () => getActiveFlyerSummariesForDate(flyers, PRIMARY_MARKETS, shoppingDate),
+    [flyers, shoppingDate],
+  )
+
+  const next4Preset = useMemo(() => getDefaultCookingDates(4, todayIso), [todayIso])
+  const fromTomorrowPreset = useMemo(() => getDefaultCookingDates(4, tomorrowIso), [tomorrowIso])
+
+  const matchesPreset = (preset: string[]) =>
+    preset.length === selectedDates.length && preset.every((d, i) => selectedDates[i] === d)
+
+  const applyCookingDates = (nextRawDates: string[]) => {
+    const nextDates = sortUniqueIsoDates(nextRawDates)
+    const prevDefaultShopping = getDefaultShoppingDate(selectedDates, todayIso)
+    const nextDefaultShopping = getDefaultShoppingDate(nextDates, todayIso)
+
+    // Einkaufstag automatisch mitführen, solange er dem Standard entspricht oder hinter dem ersten Kochtag läge
+    const firstNextCook = nextDates[0]
+    const shouldAutoUpdateShopping =
+      !isValidIsoDate(config.shoppingDate) ||
+      config.shoppingDate === prevDefaultShopping ||
+      (firstNextCook && daysBetweenIso(config.shoppingDate, firstNextCook) < 0)
+
+    onChangeConfig({
+      ...config,
+      days: nextDates.length,
+      cookingDates: nextDates,
+      shoppingDate: shouldAutoUpdateShopping ? nextDefaultShopping : config.shoppingDate,
+    })
+  }
+
+  const handleToggleDate = (iso: string) => {
+    if (selectedSet.has(iso)) {
+      applyCookingDates(selectedDates.filter((d) => d !== iso))
+    } else {
+      applyCookingDates([...selectedDates, iso])
+    }
+  }
+
+  const handleSelectPreset = (presetDates: string[]) => {
+    const nextDefaultShopping = getDefaultShoppingDate(presetDates, todayIso)
+    onChangeConfig({
+      ...config,
+      days: presetDates.length,
+      cookingDates: presetDates,
+      shoppingDate: nextDefaultShopping,
+    })
+  }
+
+  const handleShoppingDateChange = (nextIso: string) => {
+    if (!isValidIsoDate(nextIso)) return
+    onChangeConfig({
+      ...config,
+      shoppingDate: nextIso,
+    })
+  }
+
   const toggleTag = (tag: string) => {
     const exists = config.selectedTags.includes(tag)
     onChangeConfig({
@@ -49,9 +153,12 @@ export function Step2Config({
     })
   }
 
+  // Rotations-Vorschau am ersten gewählten Kochtag (oder heute, falls keiner gewählt)
+  const rotationPreviewDate = selectedDates[0] ?? todayIso
+
   const eligibleRecipes = recipes.filter((r) => {
     if (config.vegetarianOnly && !r.isVegetarian) return false
-    if (getRotationStatus(r.lastCookedDate).status === 'locked') return false
+    if (getRotationStatus(r.lastCookedDate, rotationPreviewDate).status === 'locked') return false
     if (config.selectedTags.length > 0) {
       return config.selectedTags.every((t) =>
         t === '20 Min' ? r.prepTimeMin <= 20 || r.tags.includes('20 Min') : r.tags.includes(t),
@@ -60,47 +167,190 @@ export function Step2Config({
     return true
   })
 
-  const lockedCount = recipes.filter((r) => getRotationStatus(r.lastCookedDate).status === 'locked').length
+  const lockedCount = recipes.filter(
+    (r) => getRotationStatus(r.lastCookedDate, rotationPreviewDate).status === 'locked',
+  ).length
 
   const formatServings = (val: number) =>
     Number.isInteger(val) ? `${val}` : val.toFixed(1).replace('.', ',')
 
   return (
     <section className="animate-fade-in space-y-4">
-      {/* Tage */}
-      <div className="rounded-2xl border border-stone-200/90 bg-white p-4 shadow-2xs dark:border-stone-800 dark:bg-[#1a1f1c]">
-        <div className="mb-3 flex items-center justify-between">
+      {/* Konkrete Kochtage + Einkaufstag */}
+      <div className="space-y-3.5 rounded-2xl border border-stone-200/90 bg-white p-4 shadow-2xs dark:border-stone-800 dark:bg-[#1a1f1c]">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <CalendarDays className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400" />
             <h2 className="text-[15px] font-bold text-stone-900 dark:text-stone-100">
-              Wie viele Tage planen?
+              An welchen Tagen kochen?
             </h2>
           </div>
-          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800 tabular-nums dark:bg-emerald-950 dark:text-emerald-300">
-            {config.days} {config.days === 1 ? 'Tag' : 'Tage'}
+          <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800 tabular-nums dark:bg-emerald-950 dark:text-emerald-300">
+            {selectedDates.length} {selectedDates.length === 1 ? 'Tag' : 'Tage'}
           </span>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5">
-          {DAY_OPTIONS.map((d) => {
-            const active = config.days === d
+        {/* Schnell-Buttons */}
+        <div className="flex flex-wrap gap-2">
+          <button
+            id="btn-preset-next-4"
+            type="button"
+            onClick={() => handleSelectPreset(next4Preset)}
+            className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold transition-all active:scale-95 ${
+              matchesPreset(next4Preset)
+                ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-500 dark:bg-emerald-600'
+                : 'border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100 dark:border-stone-700 dark:bg-stone-900/60 dark:text-stone-200'
+            }`}
+          >
+            Nächste 4 Tage
+          </button>
+          <button
+            id="btn-preset-from-tomorrow"
+            type="button"
+            onClick={() => handleSelectPreset(fromTomorrowPreset)}
+            className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold transition-all active:scale-95 ${
+              matchesPreset(fromTomorrowPreset)
+                ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-500 dark:bg-emerald-600'
+                : 'border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100 dark:border-stone-700 dark:bg-stone-900/60 dark:text-stone-200'
+            }`}
+          >
+            Ab morgen
+          </button>
+        </div>
+
+        {/* Tippbare Tages-Chips für die nächsten 14 Tage */}
+        <div className="grid grid-cols-4 gap-1.5">
+          {calendarDays.map((iso) => {
+            const active = selectedSet.has(iso)
+            const weekday = getGermanWeekdayShort(iso)
+            const dayMonth = formatDayMonth(iso)
+            const isToday = iso === todayIso
             return (
               <button
-                key={d}
-                id={`btn-days-${d}`}
+                key={iso}
+                id={`btn-cook-date-${iso}`}
                 type="button"
-                onClick={() => onChangeConfig({ ...config, days: d })}
-                className={`flex min-h-[46px] items-center justify-center rounded-xl text-sm font-bold tabular-nums transition-all active:scale-95 ${
+                aria-pressed={active}
+                onClick={() => handleToggleDate(iso)}
+                className={`flex min-h-[50px] flex-col items-center justify-center rounded-xl border px-1 py-1.5 transition-all active:scale-95 ${
                   active
-                    ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
-                    : 'bg-stone-100 text-stone-700 hover:bg-stone-200 dark:bg-stone-800/80 dark:text-stone-300 dark:hover:bg-stone-800'
+                    ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs dark:border-emerald-500 dark:bg-emerald-600'
+                    : 'border-stone-200/80 bg-stone-50 text-stone-700 hover:border-stone-300 hover:bg-stone-100 dark:border-stone-800 dark:bg-stone-900/60 dark:text-stone-300 dark:hover:bg-stone-800'
                 }`}
               >
-                {d}
+                <span
+                  className={`text-[10px] font-bold uppercase tracking-wide ${
+                    active
+                      ? 'text-emerald-100'
+                      : isToday
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-stone-500 dark:text-stone-400'
+                  }`}
+                >
+                  {isToday ? `${weekday} · Heute` : weekday}
+                </span>
+                <span className="mt-0.5 whitespace-nowrap text-xs font-extrabold tabular-nums">
+                  {dayMonth}
+                </span>
               </button>
             )
           })}
         </div>
+
+        {/* Einkaufstag-Feld */}
+        <div className="rounded-xl border border-stone-200/80 bg-stone-50/80 p-3 dark:border-stone-800 dark:bg-stone-900/50">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="input-shopping-date"
+              className="flex items-center gap-2 text-sm font-bold text-stone-900 dark:text-stone-100"
+            >
+              <ShoppingBag className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+              <span>Einkaufstag</span>
+            </label>
+
+            <div className="flex items-center gap-1.5">
+              {shoppingDate !== todayIso && (
+                <button
+                  type="button"
+                  onClick={() => handleShoppingDateChange(todayIso)}
+                  className="min-h-[36px] rounded-lg border border-stone-200 bg-white px-2.5 text-[11px] font-bold text-stone-700 hover:bg-stone-100 active:scale-95 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-200"
+                >
+                  Heute
+                </button>
+              )}
+              {shoppingDate !== recommendedShoppingDate &&
+                recommendedShoppingDate !== todayIso && (
+                  <button
+                    type="button"
+                    onClick={() => handleShoppingDateChange(recommendedShoppingDate)}
+                    className="min-h-[36px] rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 active:scale-95 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    Vortag ({formatDayMonth(recommendedShoppingDate)})
+                  </button>
+                )}
+            </div>
+          </div>
+
+          <div className="mt-2 flex items-center gap-2">
+            <input
+              id="input-shopping-date"
+              type="date"
+              value={shoppingDate}
+              onChange={(e) => handleShoppingDateChange(e.target.value)}
+              className="min-h-[44px] flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm font-semibold text-stone-900 tabular-nums focus:border-emerald-600 focus:outline-none dark:border-stone-700 dark:bg-[#1a1f1c] dark:text-stone-100"
+            />
+            <span className="shrink-0 whitespace-nowrap rounded-xl bg-white px-3 py-2.5 text-xs font-bold text-emerald-800 tabular-nums shadow-2xs dark:bg-[#1a1f1c] dark:text-emerald-300">
+              {formatWeekdayDate(shoppingDate, true)}
+            </span>
+          </div>
+        </div>
+
+        {/* Prospekt-Gültigkeits-Info oder Warnhinweis für den gewählten Einkaufstag */}
+        {activeFlyerSummaries.length > 0 ? (
+          <div
+            id="active-flyers-info"
+            className="flex items-start gap-2 rounded-xl border border-emerald-200/90 bg-emerald-50/75 px-3 py-2.5 text-xs text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+            <p className="leading-snug">
+              <span className="font-bold">
+                Für Einkauf am {formatWeekdayDate(shoppingDate, false)} aktiv:{' '}
+              </span>
+              {activeFlyerSummaries
+                .map(
+                  (s) =>
+                    `${SUPERMARKETS[s.market].name} (${formatDateRangeShort(s.validFrom, s.validUntil)})`,
+                )
+                .join(', ')}
+            </p>
+          </div>
+        ) : (
+          <div
+            id="missing-flyer-warning"
+            role="alert"
+            className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/55 dark:text-amber-100"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <p className="leading-snug">
+                <strong>
+                  Für Einkauf am {formatWeekdayDate(shoppingDate, false)} ist noch kein Prospekt
+                  geladen.
+                </strong>{' '}
+                Für Aldi Süd &amp; Lidl werden sonst Normalpreise verwendet.
+              </p>
+            </div>
+            <button
+              id="btn-upload-missing-flyer"
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-amber-800 px-3 text-xs font-bold text-white transition-colors hover:bg-amber-900 active:scale-[0.98] dark:bg-amber-700 dark:hover:bg-amber-600"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Prospekt hochladen</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Personen */}
@@ -257,9 +507,16 @@ export function Step2Config({
         )}
       </div>
 
-      {eligibleRecipes.length < config.days && (
+      {selectedDates.length === 0 && (
         <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-          Hinweis: Mit den aktiven Tag-Filtern passen nur {eligibleRecipes.length} Gerichte – die übrigen Tage werden automatisch aus dem Gesamtpool aufgefüllt.
+          Bitte wähle mindestens einen Kochtag im Kalender aus.
+        </p>
+      )}
+
+      {selectedDates.length > 0 && eligibleRecipes.length < selectedDates.length && (
+        <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+          Hinweis: Mit den aktiven Tag-Filtern passen nur {eligibleRecipes.length} Gerichte – die
+          übrigen Tage werden automatisch aus dem Gesamtpool aufgefüllt.
         </p>
       )}
 
@@ -276,9 +533,9 @@ export function Step2Config({
         <button
           id="btn-generate-plan"
           type="button"
-          disabled={isGenerating}
+          disabled={isGenerating || selectedDates.length === 0}
           onClick={onGeneratePlan}
-          className="flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 text-[15px] font-bold text-white shadow-sm transition-all hover:bg-emerald-800 active:scale-[0.99] disabled:opacity-75 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          className="flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 text-[15px] font-bold text-white shadow-sm transition-all hover:bg-emerald-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55 dark:bg-emerald-600 dark:hover:bg-emerald-500"
         >
           {isGenerating ? (
             <>

@@ -14,19 +14,21 @@ Mobile-first Web-App (PWA-fähig) auf Deutsch für flexible Essensplanung, Angeb
 
 ### 1. Flexibler 4-Schritte-Planer (Tab *Planer*)
 1. **Prospekt-Status & PDF-Import:** Status-Karten für **Aldi Süd**, **Lidl** (primär) sowie **Kaufland**, **Netto** (sekundär/Radar). Multimodaler PDF-Prospekt-Import über `@google/genai` mit Structured Output (extrahiert nur Lebensmittel & Haushaltsartikel, ignoriert Non-Food), clientseitige Seitenaufteilung via `pdf-lib` für PDFs > 15 MB, Fortschrittsanzeige sowie kompakte Import-Vorschau mit Schnell-Löschen pro Eintrag.
-2. **Planung konfigurieren:** 1–7 Tage (Standard: 4), Personen in 0,5er-Schritten (z. B. 2,5 oder 3), Vegetarisch-Schalter (standardmäßig aktiv) und optionale Tag-Filter (z. B. `Max. 20 Min`, `One-Pot`, `Ofen`).
-3. **Vorschläge prüfen, tauschen & bewerten:** Tageskarten mit Kosten, Angebots-Ersparnis, Angebots- & Reste-Badges, transparenter Score-Aufschlüsselung, **Bestätigen**, **Neu** (Einzeltag-Tausch), **Daumen hoch / runter** (lokales Lernprofil) sowie Gemini KI-Ideen (**„Ähnliche Variante“** & **„Neu zum Entdecken“**) inkl. 1-Tap **„Zu Stammgerichten speichern“**.
-4. **Supermarkt-Preisvergleich:** Vergleich zwischen **Nur Aldi Süd**, **Nur Lidl** und **Kombiniert (Aldi Süd + Lidl)** inkl. deutlicher Ersparnis-Differenz, automatischem Reste-Abzug, Vormerken neuer Packungsreste und optionaler Übernahme aktueller Radar-Schnäppchen.
+2. **Planung konfigurieren:** Mobile-freundliche **14-Tage-Kalender-Auswahl** mit tippbaren Tages-Chips (beliebige Einzeltage auch mit Lücken sowie Schnell-Buttons **„Nächste 4 Tage“** / **„Ab morgen“**), Feld **„Einkaufstag“** (Standard: heute bzw. automatisch der Vortag des ersten künftigen Kochtags), Live-Anzeige der am Einkaufstag gültigen Prospektwochen (bzw. Warnhinweis mit Direkt-Button **„Prospekt hochladen“**), Personen in 0,5er-Schritten (z. B. 2,5 oder 3), Vegetarisch-Schalter (standardmäßig aktiv) und optionale Tag-Filter (z. B. `Max. 20 Min`, `One-Pot`, `Ofen`).
+3. **Vorschläge prüfen, tauschen & bewerten:** Tageskarten mit konkretem Wochentag & Datum (z. B. **`Mi, 30.12.`**), Kosten, Angebots-Ersparnis, Angebots- & Reste-Badges, transparenter Score-Aufschlüsselung, **Bestätigen**, **Neu** (Einzeltag-Tausch), **Daumen hoch / runter** (lokales Lernprofil) sowie Gemini KI-Ideen (**„Ähnliche Variante“** & **„Neu zum Entdecken“**) inkl. 1-Tap **„Zu Stammgerichten speichern“**.
+4. **Supermarkt-Preisvergleich:** Vergleich zwischen **Nur Aldi Süd**, **Nur Lidl** und **Kombiniert (Aldi Süd + Lidl)** auf Basis exakt am gewählten Einkaufstag gültiger Angebote (`validFrom <= Einkaufstag <= validTo`) inkl. deutlicher Ersparnis-Differenz, automatischem Reste-Abzug, Vormerken neuer Packungsreste und optionaler Übernahme aktueller Radar-Schnäppchen.
 
 ### 2. Deterministische Planungs- & Reste-Logik
-- **7-Tage-Sperre + abklingender Malus:** Gerichte mit `lastCookedDate` 0–7 Tage alt sind hart gesperrt; von Tag 8 (`-60 Pkt`) über Tag 14 (`-30 Pkt`) bis Tag 21 (`0 Pkt`) klingt der Rotations-Malus linear ab.
+- **7-Tage-Sperre + abklingender Malus (exakt zum Kochtag):** Gerichte mit `lastCookedDate` 0–7 Tage vor dem jeweiligen geplanten Kochdatum sind hart gesperrt; von Tag 8 (`-60 Pkt`) über Tag 14 (`-30 Pkt`) bis Tag 21 (`0 Pkt`) klingt der Rotations-Malus linear ab. Beim Bestätigen eines Plans werden `lastCookedDate` und Historie exakt auf die geplanten Kalendertage gesetzt.
+- **Exakter Datums-Abgleich:** Angebote fließen bei Plan-Erstellung, Einzeltag-Tausch und Supermarkt-Preisvergleich nur ein, wenn `validFrom <= Einkaufstag <= validTo`.
 - **Scoring:** `Basiswert + Angebots-Bonus + Reste-Bonus + Präferenz-Score + Packungs-Synergie - Rotations-Malus`.
 - **Packungsgrößen & Reste (Tab *Reste*):** Angebrochene Packungen werden zuerst innerhalb derselben Planung verwertet; verbleibende Reste werden automatisch im Tab *Reste* vorgemerkt und bei der nächsten Planung priorisiert und abgezogen.
 
 ### 3. Einkaufsliste & WhatsApp-Export (Tab *Einkauf*)
+- Übernimmt den geplanten **Einkaufstag** und die **konkreten Kochtage** sichtbar im Kopfbereich.
 - Gruppiert nach Supermarkt und sortiert nach anpassbarem **Laufweg** (`Obst & Gemüse`, `Backwaren`, `Kühlregal & Milchprodukte`, `Veggie-Alternativen / Fleisch`, `Trockensortiment & Konserven`, `Tiefkühl`, `Getränke & Sonstiges`).
 - Große Checkboxen (erledigte Artikel wandern eingeklappt nach unten), Quick-Add für manuelle Artikel, **„Bildschirm wach halten“** (Screen Wake Lock API).
-- **WhatsApp-Export:** Prominente Buttons **„Über WhatsApp teilen“** (`navigator.share` / `wa.me`-Fallback) und **„Für WhatsApp kopieren“** (inkl. Live-Vorschau und Option „Auch abgehakte einschließen“).
+- **WhatsApp-Export:** Prominente Buttons **„Über WhatsApp teilen“** (`navigator.share` / `wa.me`-Fallback) und **„Für WhatsApp kopieren“** mit datierter Überschrift (z. B. `🛒 *Einkaufsliste für Mo, 04.01.* (Kochen: Di 05.01., Mi 06.01., Fr 08.01.)`), Live-Vorschau und Option „Auch abgehakte einschließen“.
 
 ### 4. Rezepte, Schnäppchen-Radar & Lokales Backup
 - **Rezepte (Tab *Rezepte*):** Suche, Tag-Filter, vollständiges CRUD, Rotations-Status (*Bereit*, *Malus aktiv*, *Gesperrt noch X Tage*) und Daumen-Bewertungen.
@@ -66,7 +68,7 @@ src/
     aiService.ts                  # Google Gemini API (dynamische Modellliste, PDF-Parsing, Rezept-KI, Verbindungstest, 404-Erkennung) + Offline-Fallback
     notifications.ts              # Web Notifications API für Radar-Treffer
     scoring.ts                    # Rotation, Scoring, Planer, Preisvergleich & unscharfes Radar-Matching
-    storage.ts                    # localStorage-Persistenz, Schema-Migration (v3) & JSON-Backup
+    storage.ts                    # localStorage-Persistenz, Schema-Migration (v4) & JSON-Backup
     whatsappFormatter.ts          # WhatsApp-Export, Share-API, Clipboard & Markt/Laufweg-Gruppierung
     __tests__/                    # Vitest Unit-Tests (aiService, storage, scoring, offerNormalizer, whatsappFormatter)
   components/

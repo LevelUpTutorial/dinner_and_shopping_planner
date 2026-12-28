@@ -325,20 +325,29 @@ export default function App() {
     setState((prev) => {
       const allKnownRecipes = [...prev.recipes, ...prev.aiDraftRecipes]
       const plannedIds = prev.currentPlan.map((d) => d.recipeId)
+      const plannedDateByRecipeId = new Map<string, string>()
+
       const newHistoryEntries: CookingHistoryEntry[] = prev.currentPlan.map((day) => {
         const rec = allKnownRecipes.find((r) => r.id === day.recipeId)
+        const plannedDate =
+          day.date || prev.plannerConfig.cookingDates[day.dayIndex] || addDaysIso(today, day.dayIndex)
+        const existingDate = plannedDateByRecipeId.get(day.recipeId)
+        if (!existingDate || plannedDate > existingDate) {
+          plannedDateByRecipeId.set(day.recipeId, plannedDate)
+        }
         return {
           id: createId('hist'),
           recipeId: day.recipeId,
           recipeName: rec?.name ?? 'Gericht',
-          cookedDate: addDaysIso(today, day.dayIndex),
+          cookedDate: plannedDate,
           servings: prev.plannerConfig.servings,
         }
       })
 
       const updatedRecipes = prev.recipes.map((r) => {
-        if (!plannedIds.includes(r.id)) return r
-        return { ...r, lastCookedDate: today }
+        const exactCookedDate = plannedDateByRecipeId.get(r.id)
+        if (!exactCookedDate) return r
+        return { ...r, lastCookedDate: exactCookedDate }
       })
 
       let nextLeftovers: LeftoverItem[] = prev.leftovers
@@ -381,6 +390,13 @@ export default function App() {
       }
 
       const finalItems = [...option.items, ...radarShoppingItems]
+      const finalizedCookingDates = prev.currentPlan.map(
+        (day) =>
+          day.date ||
+          prev.plannerConfig.cookingDates[day.dayIndex] ||
+          addDaysIso(today, day.dayIndex),
+      )
+
       return {
         ...prev,
         recipes: updatedRecipes,
@@ -390,6 +406,8 @@ export default function App() {
           id: createId('list'),
           createdAt: today,
           daysCount: prev.currentPlan.length,
+          shoppingDate: prev.plannerConfig.shoppingDate || today,
+          cookingDates: finalizedCookingDates,
           servings: prev.plannerConfig.servings,
           strategy: option.strategy,
           items: finalItems,
