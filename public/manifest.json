@@ -1,0 +1,21 @@
+{
+  "name": "KochPlaner – Essensplanung & Einkaufsliste",
+  "short_name": "KochPlaner",
+  "description": "Smarte Essensplanung, Angebots-Optimierung für Aldi Süd & Lidl, Resteverwertung und WhatsApp-Einkaufsliste – komplett lokal.",
+  "lang": "de",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f5f0",
+  "theme_color": "#15803d",
+  "categories": ["food", "lifestyle", "shopping"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
